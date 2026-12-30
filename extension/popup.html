@@ -1,0 +1,29 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<title>TabBridge</title>
+<style>
+body{margin:0;padding:20px;width:300px;color:#163532;background:#f7faf9;font:14px/1.55 system-ui}
+header{display:flex;align-items:center;justify-content:space-between}
+strong{font-size:20px;letter-spacing:-.7px}
+small{color:#53736c}#status{background:#dbefe9;border-radius:9px;padding:12px;overflow-wrap:anywhere}
+input[type=password],select,button{box-sizing:border-box;width:100%;padding:11px;border-radius:8px;border:1px solid #bad2cb}
+label{display:block;margin:12px 0}button{background:#096556;color:white;font:bold 14px system-ui;cursor:pointer}
+#stop{background:#a23729}button:disabled{opacity:.6}
+</style>
+<header><strong>TabBridge</strong><small>MCP / 本机</small></header>
+<p id="status">检查连接中…</p>
+<section id="form" hidden>
+<input id="key" type="password" autocomplete="off" placeholder="粘贴 --setup 输出的配对密钥">
+<label><input type="checkbox" id="write"> 允许点击、填写、选择和滚动</label>
+<label><input type="checkbox" id="shot"> 允许可见区域截图（含所有框架）</label>
+<label><input type="checkbox" id="video" disabled> 允许持续采集前台标签页（无音频）</label>
+<label><input type="checkbox" id="native" disabled> 允许浏览器级键鼠（含跨域区域）</label>
+<small id="hint"></small>
+<label>额外授权一个跨域 iframe 来源
+<select id="extra"><option value="">仅同源</option></select></label>
+<button id="start">授权当前页面</button>
+<p><small>成功共享后记录站点与路径，忽略查询参数和片段。默认只读。页面内容会传给 Agent，操作模式可提交表单。请勿在敏感页面启用。</small></p>
+</section>
+<button hidden id="pauseVideo" style="margin-bottom:10px">停止持续采集</button>
+<button hidden id="stop">停止共享</button>
+<button id="manage" style="margin-top:12px;background:white;color:#096556">管理网址授权 ↗</button>
+<script src="popup.js"></script></html>

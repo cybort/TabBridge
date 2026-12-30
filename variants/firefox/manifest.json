@@ -1,0 +1,44 @@
+{
+  "manifest_version": 3,
+  "name": "TabBridge · MCP",
+  "version": "2.4.0",
+  "description": "将当前页面临时授权给本机 MCP 客户端。",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage",
+    "webNavigation"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "TabBridge"
+  },
+  "background": {
+    "scripts": [
+      "worker.js"
+    ]
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src ws://127.0.0.1:18743"
+  },
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "tabbridge@local.invalid",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": [
+          "websiteContent",
+          "websiteActivity"
+        ]
+      }
+    }
+  },
+  "options_ui": {
+    "page": "manage.html",
+    "open_in_tab": true
+  }
+}

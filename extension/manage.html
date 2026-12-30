@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>授权管理 · TabBridge</title><link rel="stylesheet" href="manage.css"></head>
+<body><header><div><b><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#09685b"/><path d="M7 21V11h11v5h7v6H14V10" fill="none" stroke="white" stroke-width="2.3" stroke-linejoin="round"/></svg> TabBridge</b><span id="status">本机</span></div></header>
+<main>
+<section class="title"><div><h1>网址授权</h1><p>启用后可从扩展弹窗共享该路径。停用会立即断开该路径的共享。</p></div>
+<button id="add" class="primary">＋ 新增网址</button></section>
+<div id="live" hidden><strong>共享中</strong><span id="current"></span><button id="disconnect">停止共享</button></div>
+<section class="panel">
+<div class="tools">
+<input type="search" id="query" placeholder="搜索域名或路径" aria-label="搜索域名或路径">
+<select id="filter" aria-label="授权状态"><option value="all">全部状态</option><option value="on">已启用</option><option value="off">已停用</option></select>
+<select id="group" aria-label="分组"><option value="none">不分组</option><option value="site">按 URL 来源分组</option><option value="day">按授权日期分组</option></select>
+<select id="sort" aria-label="排序"><option value="new">授权时间 ↓</option><option value="old">授权时间 ↑</option><option value="az">URL A → Z</option><option value="za">URL Z → A</option></select>
+</div>
+<div id="batch"><span id="count" aria-live="polite"></span><button id="invert">反选</button><button id="clear">清空选择</button><span class="space"></span><button id="allow">启用</button><button id="deny">停用</button><button id="remove" class="danger">删除</button></div>
+<div class="head line"><input id="all" type="checkbox" aria-label="全选筛选结果"><span>网址</span><span>最近授权时间</span><span>授权状态</span></div>
+<div id="rows"></div>
+</section>
+<p class="foot">按协议、主机、端口和路径精确匹配。查询参数与 # 片段不参与匹配。记录仅保存在此浏览器。</p>
+<div id="message" role="status" hidden></div>
+</main>
+<dialog id="modal"><form id="form"><h2>新增网址</h2><label>完整 URL<input id="url" type="url" required placeholder="https://example.com/docs" autocomplete="off"></label>
+<p>保存时会移除查询参数和片段。不会自动访问网页。</p>
+<label><input type="checkbox" id="enabled" checked> 允许从工具栏共享</label>
+<p id="error" role="alert"></p>
+<footer><button id="cancel" type="button">取消</button><button class="primary">保存</button></footer></form></dialog>
+<script src="manage.js"></script></body></html>

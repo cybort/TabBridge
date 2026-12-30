@@ -1,0 +1,117 @@
+"""Integration test with a temporary profile, local fixture and real stdio MCP."""
+import asyncio, json, os, shutil, sys, tempfile
+from pathlib import Path
+from playwright.async_api import async_playwright
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+ROOT = Path(__file__).resolve().parent
+
+async def test(temp):
+    ext = temp / 'extension'
+    shutil.copytree(ROOT/'extension',ext)
+    manifest = ext/'manifest.json'
+    data = json.loads(manifest.read_text(encoding='utf8'))
+    # Headless Chromium doesn't grant activeTab when opening popup.html as a test tab.
+    data['host_permissions'] = ['<all_urls>']
+    manifest.write_text(json.dumps(data),encoding='utf8')
+    env = dict(os.environ, HOME=str(temp),USERPROFILE=str(temp))
+    cmd = [sys.executable,str(ROOT/'server.py')]
+    setup = await asyncio.create_subprocess_exec(*cmd,'--setup',env=env,stdout=asyncio.subprocess.DEVNULL)
+    assert await setup.wait()==0
+    token = (temp/'.tabbridge/key').read_text()
+    config = StdioServerParameters(command=cmd[0],args=cmd[1:],env=env)
+    async with stdio_client(config) as streams, ClientSession(*streams) as client, async_playwright() as pw:
+        await client.initialize()
+        assert len((await client.list_tools()).tools)==13
+        async def call(op, fail=False, **args):
+            result=await client.call_tool('browser_'+op,args)
+            assert result.isError==fail, result.content[0].text[:300]
+            if not fail: return result.content[0].data if op=='screenshot' else json.loads(result.content[0].text)
+        await call('snapshot',True)
+        ctx=await pw.chromium.launch_persistent_context(str(temp/'browser'),executable_path=os.getenv('CHROME'),
+            channel='chromium',ignore_default_args=['--disable-extensions'],headless=True,args=[f'--disable-extensions-except={ext}',f'--load-extension={ext}'])
+        worker=next(iter(ctx.service_workers),None) or await ctx.wait_for_event('serviceworker',timeout=6000)
+        page=ctx.pages[0]
+        await page.route('http://127.0.0.1/**',lambda r:r.fulfill(content_type='text/html',body="""
+        <input placeholder="search"><input type=password value="DO_NOT_SEND">
+        <select><option>A</option><option>B</option></select>
+        <button onclick="this.textContent='done'">Go</button><div style="height:3000px"></div>"""))
+        await page.goto('http://127.0.0.1/fixture')
+        popup=await ctx.new_page()
+        await popup.goto(worker.url.replace('worker.js','popup.html'))
+        await page.bring_to_front()
+        await popup.fill('#key',token)
+        async def connect(write=False):
+            if write:
+                for option in ['#write','#native','#shot','#video']: await popup.check(option)
+            await popup.click('#start')
+            try: await popup.wait_for_function("document.querySelector('#status').innerText.includes('127.0.0.1')",timeout=6500)
+            except Exception:
+                print(await popup.inner_text('body'))
+                raise
+        await connect()
+        snap=await call('snapshot')
+        assert 'DO_NOT_SEND' not in str(snap) and len(snap['controls'])==3
+        await call('click',True,ref=snap['controls'][2]['ref'])
+        await popup.click('#stop')
+        await popup.wait_for_selector('#start')
+        await connect(True)
+        async def ref(i): return (await call('snapshot'))['controls'][i]['ref']
+        old=await ref(2)
+        await call('fill',ref=await ref(0),text='hello')
+        assert await page.locator('input').first.input_value()=='hello'
+        await call('click',True,ref=old)
+        await call('select',ref=await ref(1),index=1)
+        assert await page.locator('select').input_value()=='B'
+        old=await ref(2)
+        await page.locator('button').evaluate("e=>e.textContent='changed'")
+        await call('click',True,ref=old)
+        await call('click',ref=await ref(2))
+        assert await page.inner_text('button')=='done'
+        assert (await call('scroll',dy=300))['scrollY']==300
+        await call('scroll',dy=-300)
+        await page.bring_to_front()
+        await page.evaluate('''()=>{
+            document.addEventListener('mousedown',e=>window.mouseTrusted=e.isTrusted);
+            document.addEventListener('keydown',e=>window.keyTrusted=e.isTrusted);
+            document.body.appendChild(document.createElement('div')).attachShadow({mode:'closed'}).innerHTML='<button>Shadow</button>';
+            document.body.appendChild(document.createElement('iframe')).src='http://127.0.0.1/frame';
+        }''')
+        await page.frame_locator('iframe').locator('button').wait_for()
+        assert (await call('snapshot'))['shadowRoots']==1
+        child=next(f for f in await call('frames') if f['frame'])
+        assert len((await call('snapshot',frame=child['frame']))['controls'])==3
+        assert (await call('screenshot')).startswith('/9j/')
+        v=await client.call_tool('browser_visual',{})
+        assert not v.isError and len(v.content)==2
+        base=json.loads(v.content[0].text)['frame']
+        unchanged=await call('visual',base=base)
+        assert unchanged['kind']=='unchanged'
+        await page.evaluate("document.body.style.background='navy'")
+        await asyncio.sleep(.15)
+        updated=await client.call_tool('browser_visual',{'base':base})
+        assert not updated.isError and len(updated.content)==2
+        st=await call('stream',action='start',backend='sample',fps=1,ttl_s=20)
+        assert st['running']
+        assert (await call('visual',source='latest',motion=True))['format']=='png'
+        await call('stream',action='stop')
+        await call('mouse',action='click',x=20,y=16)
+        await call('key',key='a')
+        assert await page.evaluate('window.mouseTrusted && window.keyTrusted')
+        click={'action':'click','x':20,'y':16,'when':[{'kind':'dom','selector':'input[placeholder]','state':'hit'}]}
+        key={'action':'key','key':'b','when':[{'kind':'dom','selector':'input[placeholder]','state':'focused'}]}
+        r=await call('batch',steps=[click,key,{**key,'when':[{'kind':'page','title_contains':'missing'}]}])
+        assert r['dispatched']==[0,1] and r['stopped_at']==2,r
+        await call('release')
+        await popup.wait_for_selector('#start')
+        await call('snapshot',True)
+        await connect()
+        await page.reload()
+        await popup.wait_for_selector('#start',timeout=3000)
+        await call('snapshot',True)
+        await ctx.close()
+        print("PASS: MCP, pairing, read-only, snapshot, stale refs, fill, select, click, scroll, release, reload")
+
+with tempfile.TemporaryDirectory() as tmp:
+    asyncio.run(test(Path(tmp)))
