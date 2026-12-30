@@ -94,8 +94,11 @@ async def recognize(executable, png, lang, psm):
 
 
 def parse_words(tsv, width, height):
-    words, chars, truncated = [], 0, False
-    for row in csv.DictReader(io.StringIO(tsv), delimiter="\t", quoting=csv.QUOTE_NONE):
+    # TSV itself has a strict byte bound. Rank valid words by confidence before
+    # applying count/character caps so noise earlier in page order cannot
+    # displace a high-confidence label later in the image. Return reading order.
+    candidates=[]
+    for ordinal,row in enumerate(csv.DictReader(io.StringIO(tsv), delimiter="\t", quoting=csv.QUOTE_NONE)):
         try:
             if int(row["level"]) != 5:
                 continue
@@ -108,12 +111,15 @@ def parse_words(tsv, width, height):
             continue
         if not text or not (0 <= conf <= 100 and 0 <= x < x+w <= width and 0 <= y < y+h <= height):
             continue
-        if len(words) >= MAX_WORDS or chars+len(text) > MAX_CHARS:
-            truncated = True
+        candidates.append((ordinal,conf,dict(text=text,confidence=round(conf/100,3),rect=rect,_group=group)))
+    selected=[];chars=0
+    for ordinal,_,word in sorted(candidates,key=lambda item:(-item[1],item[0])):
+        if len(selected)>=MAX_WORDS:
             break
-        words.append(dict(text=text,confidence=round(conf/100,3),rect=rect,_group=group))
-        chars += len(text)
-    return words, truncated
+        if chars+len(word["text"])>MAX_CHARS:
+            continue
+        selected.append((ordinal,word));chars+=len(word["text"])
+    return [word for _,word in sorted(selected,key=lambda item:item[0])],len(selected)<len(candidates)
 
 
 def css_rect(rect, size, region):
@@ -187,9 +193,6 @@ def rect_candidates(image):
 
 def control_index(image, words, region):
     """Return observation candidates, not DOM refs or a click prediction."""
-    groups=defaultdict(list)
-    for word in words:
-        groups[word["_group"]].append(word)
     controls=[]
     boxed_words=set()
     for rect in rect_candidates(image):
@@ -200,12 +203,17 @@ def control_index(image, words, region):
         controls.append(dict(rect=rect, label=" ".join(words[i]["text"] for i in inside)[:300],
                              evidence="contrast_rectangle+ocr" if inside else "contrast_rectangle",
                              actionability="unverified"))
+    # For inferred *unboxed* control labels only, reject mostly noisy OCR tokens
+    # and standalone punctuation. Raw words remain available with confidence,
+    # and genuine rectangle evidence survives even if unlabeled/symbol-only.
+    # Filter individual words, not the entire line, to retain useful mixed lines.
+    groups=defaultdict(list)
+    for i,word in enumerate(words):
+        if i not in boxed_words and word["confidence"]>=.6 and any(ch.isalnum() for ch in word["text"]):
+            groups[word["_group"]].append(word)
     for group in groups.values():
         if len(controls)>=120:
             break
-        # Text without a rectangle may still label a visually rendered widget. Do not infer clickability.
-        if all(any(words[i] is word for i in boxed_words) for word in group):
-            continue
         x=min(word["rect"][0] for word in group);y=min(word["rect"][1] for word in group)
         r=max(word["rect"][0]+word["rect"][2] for word in group)
         b=max(word["rect"][1]+word["rect"][3] for word in group)

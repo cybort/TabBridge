@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import random
 import sys
 import tempfile
 import unittest
@@ -71,6 +72,47 @@ class Visual(unittest.TestCase):
         self.assertEqual(ocr.css_rect([20,30,80,18],image.size,[50,100,640,240]),[90,160,160,36])
         with patch("ocr.shutil.which",return_value=None), self.assertRaisesRegex(RuntimeError,"install Tesseract"):
             ocr.require_engine()
+
+    def test_confidence_ranked_cap_and_unicode_index(self):
+        header="level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
+        def row(line,text,conf,x=25):
+            return f"5\t1\t1\t1\t{line}\t1\t{x}\t30\t18\t18\t{conf}\t{text}\n"
+        # High-confidence labels after a long low-confidence noise run must survive
+        # the count cap. Preserve low-confidence OCR samples, but not as inferred controls.
+        noise="".join(row(i+1,"noise",5) for i in range(300))
+        tail=row(500,"Open",97)+row(500,"gibberish",12,150)+row(501,"搜索",95)+row(502,"開く",91)+row(503,"+",98)
+        words,truncated=ocr.parse_words(header+noise+tail,320,120)
+        self.assertTrue(truncated);self.assertEqual(len(words),ocr.MAX_WORDS)
+        self.assertTrue(any(w["text"]=="noise" and w["confidence"]==.05 for w in words))
+        self.assertEqual([w["text"] for w in words if w["confidence"]>.90],["Open","搜索","開く","+"])
+        image=Image.new("RGB",(320,120),"white")
+        controls=ocr.control_index(image,words,[0,0,320,120])
+        self.assertEqual({c["label"] for c in controls},{"Open","搜索","開く"})
+        self.assertTrue(all(c["actionability"]=="unverified" for c in controls))
+        # A visually detected box with a punctuation-only label must survive.
+        ImageDraw.Draw(image).rectangle((8,8,80,80),outline="black",width=3)
+        symbol=[dict(text="+",confidence=.98,rect=[25,30,18,18],_group=(1,1,1))]
+        self.assertTrue(any(c["label"]=="+" and "rectangle" in c["evidence"] for c in ocr.control_index(image,symbol,[0,0,320,120])))
+
+    def test_noisy_actual_ocr_index_recall(self):
+        image=Image.new("RGB",(1280,720),"white")
+        pen=ImageDraw.Draw(image);font=ImageFont.load_default(size=48)
+        pen.text((60,50),"TABBRIDGE TEST",font=font,fill="black")
+        pen.rectangle((47,104,247,174),outline="black",width=3)
+        pen.text((60,115),"START",font=font,fill="black")
+        noise=random.Random(42).randbytes(1000*380*3)
+        image.paste(Image.frombytes("RGB",(1000,380),noise),(0,200))
+        frame,view=map(str,[uuid4(),uuid4()])
+        data=dict(frame=frame,view_id=view,region=[0,0,1280,720],viewport=[1280,720],
+                  size=list(image.size),image=encode(image),pixel_sha256=digest(image))
+        report=asyncio.run(ocr.analyze(ocr.require_engine(),data,frame,view,"eng",11))
+        raw=" ".join(w["text"] for w in report["words"]).upper()
+        index=" ".join(c["label"] for c in report["controls"]).upper()
+        labels=("TABBRIDGE","TEST","START")
+        assert all(label in raw and label in index for label in labels),(raw[:500],index[:500])
+        # Noise remains visible as bounded raw evidence, but must not saturate the index.
+        self.assertLess(len(report["controls"]),40,report["controls"][:10])
+        print("Noisy OCR fixture:",len(report["words"]),"raw words,",len(report["controls"]),"candidates,",sum(label in index for label in labels),"/3 true labels")
 
     @unittest.skipUnless(os.name=="posix","executable fixture requires POSIX shebang")
     def test_ocr_cancel_and_output_bound(self):
