@@ -60,6 +60,19 @@ async def test(temp):
         assert (await ui())['button']=='done'
         assert (await call('scroll',dy=300))['scrollY']==300
         assert (await call('screenshot')).startswith('/9j/')
+        # Older paired extensions must reject a guarded input without ever seeing a
+        # plaintext mouse command they could execute without the new fields.
+        from uuid import uuid4
+        stale={'visual_frame':str(uuid4()),'view_id':str(uuid4())}
+        await ui('legacy',enabled=True)
+        before=len((await ui())['log'])
+        await call('mouse',True,action='click',x=20,y=20,**stale)
+        assert len((await ui())['log'])==before
+        await ui('stop');await asyncio.sleep(.1)
+        assert (await ui('start',write=True,shot=True,native=True))['active']
+        await call('mouse',True,action='click',x=20,y=20,**stale)
+        assert len((await ui())['log'])==before
+        await ui('legacy',enabled=False)
         await call('key',key='Enter')
         await call('mouse',action='drag',x=2,y=3,end_x=50,end_y=80)
         log=(await ui())['log']

@@ -89,10 +89,15 @@ class Bridge:
             if op in ("mouse", "key"):
                 args["marker"] = secrets.token_hex(16)
             try:
-                result = await self.request(ws, op, args)
+                guarded = op=="mouse" and args.get("visual_frame") is not None
+                # A distinct wire operation is essential: old extensions ignore
+                # extra mouse arguments and would otherwise dispatch unguarded input.
+                wire_op = "visual_mouse" if guarded else op
+                result = await self.request(ws, wire_op, args)
                 if op in ("mouse", "key") and result.get("backend") == "bidi":
                     async def verify():
-                        await self.request(ws, "verify", {k:args[k] for k in ("marker","visual_frame","view_id","x","y","end_x","end_y") if k in args})
+                        verify_op = "visual_verify" if guarded else "verify"
+                        await self.request(ws, verify_op, {k:args[k] for k in ("marker","visual_frame","view_id","x","y","end_x","end_y") if k in args})
                     try:
                         await native.dispatch(op,args,result,verify)
                     except Exception as exc:

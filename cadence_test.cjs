@@ -44,3 +44,12 @@ assert.doesNotThrow(()=>geometry({...view,width:1280,height:813},native.maxWidth
 const hi=videoTargetSize({...view,width:5120,height:2880,pixelRatio:2});
 assert(hi.maxWidth*hi.maxHeight<=8500000);
 console.log('PASS DPR, uniform/anisotropic clipping rejection, pinch offset and video track geometry');
+
+const fresh=vm.runInNewContext(src.slice(src.indexOf('function freshSample('),src.indexOf('async function pullFrame('))+';freshSample');
+assert(!fresh({sequence:1,capture_started_at:1000},1,900,false));
+assert(!fresh({sequence:2,capture_started_at:900},1,900,false));
+assert(fresh({sequence:2,capture_started_at:901},1,900,false));
+assert(!fresh({sequence:2,capture_started_at:950,source_presented_at:800},1,900,true));
+assert(!fresh({sequence:2,capture_started_at:950},1,900,true));
+assert(fresh({sequence:2,capture_started_at:950,source_presented_at:925},1,900,true));
+console.log('PASS no cached sequence, no in-flight precheck capture or repeated old video frame can authorize a guard');

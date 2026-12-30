@@ -268,6 +268,38 @@ route=async (s,m)=>{
         # Changed region and stream loss must reset negotiated view identity.
         reset=await observe(region=region,max_width=160,base=o['frame'])
         assert reset['kind']=='full' and reset['view_id']!=o['view_id']
+        # A low-rate stream cannot authorize stale OCR or input by verifying its own cached sample.
+        def paint_label():
+            return page.evaluate("()=>{pen.fillStyle='white';pen.fillRect(0,0,1000,380);pen.fillStyle='black';pen.font='32px sans-serif';pen.fillText('OPEN PANEL',25,65)}")
+        await paint_label();await asyncio.sleep(.15)
+        await call('stream',action='start',backend='sample',fps=1,ttl_s=35)
+        live=await observe(source='latest',region=region,max_width=320)
+        report=await call('ocr',frame=live['frame'],view_id=live['view_id'],psm=6)
+        assert 'OPEN' in ' '.join(w['text'] for w in report['words']).upper(),report
+        fresh=await call('stream',action='status')
+        assert fresh['sequence']>=live['sequence']+2,(live,fresh)
+        # Capture a new known frame, then alter the canvas while that sample is
+        # still the stream's most recent cached frame. Guard must wait for a new
+        # actual capture and fail before Firefox native input can dispatch.
+        live=await observe(source='next',region=region,max_width=320)
+        await page.evaluate("()=>{pen.fillStyle='red';pen.fillRect(0,0,320,115)}")
+        await asyncio.sleep(.06)
+        cached=await call('stream',action='status')
+        assert cached['sequence']==live['sequence'],(cached,live)
+        before=await page.evaluate("events.filter(e=>e[0]==='mousedown').length")
+        await call('mouse',True,action='click',x=region[0]+40,y=region[1]+40,visual_frame=live['frame'],view_id=live['view_id'])
+        assert await page.evaluate("events.filter(e=>e[0]==='mousedown').length")==before
+        assert (await call('stream',action='status'))['sequence']>cached['sequence']
+        await paint_label();await asyncio.sleep(.15)
+        live=await observe(source='next',region=region,max_width=320)
+        await page.evaluate("()=>{pen.fillStyle='blue';pen.fillRect(0,0,320,115)}")
+        await asyncio.sleep(.06)
+        cached=await call('stream',action='status')
+        assert cached['sequence']==live['sequence'],(cached,live)
+        await call('ocr',True,frame=live['frame'],view_id=live['view_id'],psm=6)
+        assert (await call('stream',action='status'))['sequence']>cached['sequence']
+        print('STREAM GUARD: two fresh OCR samples, stale cache OCR+mouse blocked before input')
+        assert not (await call('stream',action='stop'))['running']
         await page.evaluate("()=>{pen.fillStyle='blue';pen.fillRect(0,0,1000,380);pen.fillRect(0,0,1,1);document.body.style.background='#114488';}")
         await asyncio.sleep(.25)
         await see('full',base=e)

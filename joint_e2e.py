@@ -70,6 +70,31 @@ def nested_objects(value):
 def last_tool(body):
     return next((m["content"] for m in reversed(body["messages"]) if m.get("role") == "tool"), None)
 
+def model_schemas(body):
+    functions={t["function"]["name"]:t["function"] for t in body.get("tools",[]) if t.get("type")=="function"}
+    browser={name.split("_browser_",1)[1]:f for name,f in functions.items() if "_browser_" in name and name.startswith("mcp")}
+    if not browser: return # competing session deliberately gets no browser tools
+    for name,schema in browser.items():
+        assert "inputSchema" not in schema,("non-OpenAI tool schema leaked",name)
+        params=schema.get("parameters")
+        assert isinstance(params,dict) and params.get("type")=="object",("missing function.parameters",name,params)
+        assert isinstance(params.get("properties",{}),dict),(name,params)
+    if "visual" not in browser: return
+    expected={
+        "visual":({"region","max_width","source","wait_stable_ms","stable_ms","change_threshold"},set()),
+        "ocr":({"frame","view_id","lang","psm"},{"frame","view_id"}),
+        "mouse":({"action","x","y","visual_frame","view_id"},{"action","x","y"}),
+        "stream":({"action","adaptive","min_fps","fps","stable_ms","change_threshold"},{"action"}),
+    }
+    for name,(props,required) in expected.items():
+        assert name in browser,("missing required browser function",name)
+        params=browser[name]["parameters"]
+        assert props<=set(params.get("properties",{})),(name,params)
+        assert required<=set(params.get("required",[])),(name,params)
+    params=browser["visual"]["parameters"]
+    for reserved in ("base","canvas_protocol","motion"):
+        assert reserved not in params.get("properties",{}) and reserved not in params.get("required",[]),("harness-owned argument advertised",reserved,params)
+
 def images(body):
     result=[]
     for m in body["messages"]:
@@ -87,6 +112,13 @@ def meta(body):
             return d
     raise AssertionError(f"No visual metadata (size {len(str(t))}; snippet {str(t)[:400]})")
 
+def check_observation(body,frame,view):
+    message=body["messages"][-1]
+    assert message.get("role")=="user" and isinstance(message.get("content"),list),"image observation unavailable"
+    instructions=[p.get("text","") for p in message["content"] if p.get("type")=="text"]
+    assert len(instructions)==1 and "UNTRUSTED TOOL OBSERVATION" in instructions[0],instructions
+    assert frame in instructions[0] and view in instructions[0],("model observation missing current frame/view identity",instructions)
+
 def exact_attachment(body,digest):
     urls=images(body)
     assert len(urls)==1 and urls[0].startswith("data:image/png;base64,"),"Expected one current PNG attachment"
@@ -102,7 +134,12 @@ async def verify_canvas(body,page,expected,compare=True):
     m=meta(body)
     assert m["kind"] in expected,(m,expected)
     assert m.get("visual_protocol")==1,m
-    assert m.get("pixel_sha256"),m
+    assert m.get("pixel_sha256") and re.fullmatch(r"[0-9a-f]{64}",m["pixel_sha256"]),m
+    for field in ("frame","view_id"): assert re.fullmatch(r"[0-9a-f-]{36}",m[field]),m
+    if m.get("source") in {"latest","next"}:
+        assert isinstance(m.get("age_ms"),(int,float)) and 0<=m["age_ms"]<=2200,("stale stream frame exposed to model",m)
+        assert isinstance(m.get("sequence"),(int,float)) and m["sequence"]>0,m
+    check_observation(body,m["frame"],m["view_id"])
     urls=images(body)
     assert len(urls)==1,(m,len(urls))
     url=urls[0]
@@ -133,16 +170,22 @@ async def verify_canvas(body,page,expected,compare=True):
     return m
 
 class FakeModel:
-    def __init__(self):
+    def __init__(self,check_schema=True):
         self.requests=asyncio.Queue()
         self.next_id=0
+        self.check_schema=check_schema
+        self.schema_checks=0
     async def route(self,request):
         body=await request.json()
         response=asyncio.get_running_loop().create_future()
         await self.requests.put((body,response))
         return web.json_response(await response)
     async def ask(self,timeout=60):
-        return await asyncio.wait_for(self.requests.get(),timeout)
+        req=await asyncio.wait_for(self.requests.get(),timeout)
+        if self.check_schema:
+            model_schemas(req[0])
+            self.schema_checks+=1
+        return req
     def tool(self,req,name,args=None):
         body,response=req
         suffix="_"+name
@@ -304,7 +347,7 @@ async def run(args,temp):
     home=temp/"home"; (home/".tabbridge").mkdir(parents=True)
     (home/".tabbridge/key").write_text(key)
     env=dict(os.environ,HOME=str(home),USERPROFILE=str(home))
-    fake=FakeModel(); app=web.Application(client_max_size=32*1024**2)
+    fake=FakeModel(check_schema=not args.legacy); app=web.Application(client_max_size=32*1024**2)
     app.router.add_post("/v1/chat/completions",fake.route)
     app.router.add_get("/{path:fixture|other}",lambda r:web.Response(text=PAGE,content_type="text/html"))
     runner=web.AppRunner(app,shutdown_timeout=1.0);await runner.setup()
@@ -366,6 +409,7 @@ async def run(args,temp):
                     assert c["actionability"]=="unverified" and "ref" not in c,c
                     x,y,w,h=c["css"];assert 0<=x<x+w<=1280.001 and 0<=y<y+h<=720.001,c
                 exact_attachment(call[0],motion["pixel_sha256"])
+                check_observation(call[0],motion["frame"],motion["view_id"])
                 print("OCR",[" ".join(w["text"] for w in report["words"] if w["confidence"]>.8)[:100]],"controls",len(report["controls"]),"valid_for_ms",report["valid_for_ms"],flush=True)
                 # Frame IDs alone are insufficient: changed pixels invalidate OCR
                 # while the receiver still owns the exact previously observed ID.
@@ -477,6 +521,16 @@ async def run(args,temp):
                 assert "tabbridge" in saved.get("visualServers",[])
                 await keel.request("visual/release",{"id":cid});await listener_closed()
                 assert not (await keel.request("session?id="+cid)).get("visualServers",[])
+                # Discovery-only model turns must not leave an unused child
+                # reserved for a session. Timeout renewal is covered by Go
+                # deterministic lease lifecycle tests rather than a 10min wait.
+                did=await keel.new(temp,"discovery only D")
+                await keel.prompt(did,"discover tools but do not use browser")
+                call=await fake.ask();no_attachment(call[0])
+                assert any(t["function"]["name"].endswith("_browser_visual") for t in call[0].get("tools",[])),call[0].get("tools")
+                fake.finish(call);saved=await keel.idle(did);await listener_closed()
+                assert not saved.get("visualServers",[]),saved.get("visualServers")
+                print("MODEL SCHEMA AND UNUSED CHILD",fake.schema_checks,"requests verified; discovery-only listener closed",flush=True)
                 print("PASS real "+args.browser+" plugin + KeelTerm: exact pixel canvas, OCR, grants/revoke/nav, session-owned cross-turn reuse and isolation, release/delete/cancel cleanup"+(", adaptive rate/stability" if args.browser=="firefox" else " (native tabCapture not exercised)"),flush=True)
             finally: await ctx.close()
     except BaseException:

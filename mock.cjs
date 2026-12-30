@@ -23,8 +23,23 @@ w.document.hasFocus=()=>true;global.chrome=w.chrome={runtime,debugger:{onDetach:
 global.WebSocket=class extends require('ws'){constructor(url){super(url,{origin:'chrome-extension://'+'a'.repeat(32)})}};
 vm.runInThisContext(fs.readFileSync('extension/cadence.js','utf8'));
 vm.runInThisContext(fs.readFileSync('extension/worker.js','utf8'));
+// Model the v2.4 extension's exact dispatch boundary: unknown dedicated ops are
+// forwarded to the page (which rejects without a DOM ref), but a plain mouse
+// operation ignores fields it did not know about.
+let legacy=false;
+const modernRoute=route;
+route=async(s,m)=>{
+ if(legacy&&(m.op==='visual_mouse'||m.op==='visual_verify'))return send(s,0,m.op,m.args);
+ if(legacy&&(m.op==='mouse'||m.op==='verify')){
+   const args={...m.args};delete args.visual_frame;delete args.view_id;
+   return modernRoute(s,{...m,args});
+ }
+ return modernRoute(s,m);
+};
+
 require('readline').createInterface({input:process.stdin}).on('line',async line=>{
  const m=JSON.parse(line);
+ if(m.type==='legacy')legacy=!!m.enabled;
  if(m.type==='reload') w.dispatchEvent(new w.Event('pagehide'));
  if(m.type==='change') w.document.querySelector('button').textContent='changed';
  const result=m.op?await changeRules(m):await handle({...m,tabId:1});

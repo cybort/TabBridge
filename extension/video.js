@@ -5,6 +5,7 @@ function closeVideo(s){
   if(s===state)state=null;
   clearTimeout(s.expiry);clearTimeout(s.scheduled);s.raw=null;
   clearTimeout(s.startTimer);
+  if(s.frameCallback!=null)s.video?.cancelVideoFrameCallback?.(s.frameCallback);
   s.video?.pause();
   if(s.video)s.video.srcObject=null;
   s.media?.getTracks().forEach(t=>t.stop());
@@ -37,6 +38,16 @@ async function handleVideo(m){
       const video=s.video=document.createElement('video');
       video.muted=true;video.srcObject=s.media;
       await video.play();
+      if(typeof video.requestVideoFrameCallback==='function'){
+        const presented=(now,metadata)=>{
+          if(state!==s)return;
+          // Callback delivery can be delayed; use the actual presentation time
+          // rather than when JS happened to execute, or fail closed for guards.
+          s.presentedAt=Number.isFinite(metadata?.presentationTime)?performance.timeOrigin+metadata.presentationTime:undefined;
+          s.frameCallback=video.requestVideoFrameCallback(presented);
+        };
+        s.frameCallback=video.requestVideoFrameCallback(presented);
+      }
       await new Promise((resolve,reject)=>{
         s.reject=reject;
         s.startTimer=setTimeout(()=>reject(Error('No video frames')),4000);
@@ -47,13 +58,13 @@ async function handleVideo(m){
             if(video.readyState<2||!video.videoWidth||!video.videoHeight){
               s.scheduled=setTimeout(draw,25);return;
             }
-            const start=performance.now(),w=video.videoWidth,h=video.videoHeight;
+            const start=performance.now(),capture_started_at=Date.now(),source_presented_at=s.presentedAt,w=video.videoWidth,h=video.videoHeight;
             if(w*h>8500000)throw Error('Unsupported video size');
             const bytes=VisualCadence.sample(video,0,0,w,h);
             if(!s.frame||w!==s.frame.width||h!==s.frame.height)s.frame=new OffscreenCanvas(w,h);
             s.frame.getContext('2d',{alpha:false}).drawImage(video,0,0);
             if(s.sequence&&s.lastPulled!==s.sequence)s.cadence.overwritten++;
-            s.time=Date.now();s.sequence++;s.raw=null;
+            s.time=Date.now();s.capture_started_at=capture_started_at;s.source_presented_at=source_presented_at;s.sequence++;s.raw=null;
             s.cadence.observe(bytes,s.time,w+'x'+h,s.sequence);
             clearTimeout(s.startTimer);s.reject=null;resolve();
             // Timed sampling of the latest decoded video image also observes an idle tab.
@@ -67,7 +78,7 @@ async function handleVideo(m){
   const s=state;
   if(!s||s.id!==m.id||!s.frame)throw Error('Video unavailable');
   const settings=s.media.getVideoTracks()[0]?.getSettings()||{};
-  const out={sequence:s.sequence,time:s.time,width:s.frame.width,height:s.frame.height,
+  const out={sequence:s.sequence,time:s.time,capture_started_at:s.capture_started_at,source_presented_at:s.source_presented_at,width:s.frame.width,height:s.frame.height,
     track_width:settings.width,track_height:settings.height,...s.cadence.status()};
   if(m.op==='pull'){
     s.lastPulled=out.sequence;

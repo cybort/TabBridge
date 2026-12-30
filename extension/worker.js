@@ -113,6 +113,11 @@ async function cdp(s,op,a){
   return {backend:'cdp',dispatched:op};
 }
 async function route(s,{op,args:a}){
+  const guarded=op==='visual_mouse'||op==='visual_verify';
+  if(guarded){
+    if(!a.visual_frame||!a.view_id)throw Error('Visual guard requires frame and view IDs');
+    op=op==='visual_mouse'?'mouse':'verify';
+  }else if((op==='mouse'||op==='verify')&&a.visual_frame)throw Error('Use dedicated guarded visual operation');
   if(op==='stream')return streamControl(s,a);
   if(op==='frames') return frames(s);
   if(op==='screenshot'||op==='visual'){
@@ -762,8 +767,10 @@ async function verifyVisual(s,a,includeImage){
     prev.generation!==s.activation||!freshTimestamp(prev.observedAt,10000)||
     prev.stream&&s.stream?.id!==prev.stream)
     throw Error('Stale visual frame; observe again');
+  const verificationStarted=Date.now();
   await foreground(s);
-  const c=await prepareVisual(s,prev.args,{skipObservation:true});
+  const c=await prepareVisual(s,{...prev.args,source:prev.stream?'next':'snapshot'},
+    {skipObservation:true,...(prev.stream?{freshAfter:verificationStarted}:{})});
   if(s.visual!==prev||c.signature!==prev.signature||!samePixels(c.pixels,prev.pixels)||
     !freshTimestamp(c.frame.time,2000))
     throw Error('Visual frame changed or stale; observe again');
@@ -882,6 +889,7 @@ async function tick(s,st){
     live(s,st);v=await sourceInfo(s,st);
     const view=await send(s,0,'probe',{});
     live(s,st);captureAt=performance.now();
+    const capture_started_at=Date.now();
     const image=await api.tabs.captureVisibleTab(v.win,{format:'png'});
     const next=await sourceInfo(s,st);
     const after=await send(s,0,'probe',{});
@@ -889,7 +897,7 @@ async function tick(s,st){
       throw Error('Capture changed');
     if(!image.startsWith('data:image/png;base64,')||image.length>48*1024*1024)
       throw Error('Video sample too large');
-    return {raw:image.slice(image.indexOf(',')+1),time:Date.now(),v,view};
+    return {raw:image.slice(image.indexOf(',')+1),time:Date.now(),capture_started_at,v,view};
   });
   const bitmap=await createImageBitmap(unpack(sample.raw,'png'));
   let bytes;
@@ -952,26 +960,33 @@ async function streamControl(s,a){
     samples,overwritten,observed_fps,sequence:info.sequence,age_ms:Date.now()-info.time,
     expires_ms:Math.max(0,st.until-Date.now())};
 }
+function freshSample(info,min,freshAfter,video){
+  return !!info&&info.sequence>min&&(freshAfter==null||
+    (Number.isFinite(info.capture_started_at)&&info.capture_started_at>freshAfter&&
+      (!video||Number.isFinite(info.source_presented_at)&&info.source_presented_at>freshAfter)));
+}
 async function pullFrame(s,a,options={}){
   const st=s.stream;
   if(!st)throw Error('Start browser_stream first');
   const generation=s.activation;
   const current=()=>st.backend==='sample'?st.latest:media({op:'status',id:st.id});
   const min=options.after??(a.source==='next'?(await current()).sequence:-1);
-  const deadline=Date.now()+Math.min(2200,options.wait??2200);
+  const deadline=performance.now()+Math.min(2200,options.wait??2200);
+  const video=st.backend==='tabCapture';
   while(true){
     live(s,st);
     const info=await current();
-    if(info.sequence>min)break;
-    if(Date.now()>=deadline){
+    if(freshSample(info,min,options.freshAfter,video))break;
+    if(performance.now()>=deadline){
       if(options.allowTimeout)return null;
-      throw Error('No newer frame; try latest');
+      throw Error(options.freshAfter==null?'No newer frame; try latest':'No newly captured visual frame; observe a fresh snapshot');
     }
-    await new Promise(resolve=>setTimeout(resolve,Math.min(30,Math.max(0,deadline-Date.now()))));
+    await new Promise(resolve=>setTimeout(resolve,Math.min(30,Math.max(0,deadline-performance.now()))));
   }
   const before=await sourceInfo(s,st);
   const v=await send(s,0,'probe',{});
   const f=st.backend==='sample'?st.latest:await media({op:'pull',id:st.id});
+  if(!freshSample(f,min,options.freshAfter,video))throw Error('Stream returned stale sample');
   if(st.backend==='sample')st.lastPulled=f.sequence;
   const now=await sourceInfo(s,st);
   const after=await send(s,0,'probe',{});

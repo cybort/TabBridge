@@ -25,6 +25,7 @@ with sync_playwright() as p:
     page.wait_for_timeout(700)
     frame=page.evaluate("invoke({op:'pull'})")
     assert frame['sequence']>1 and frame['raw'].startswith('iVBOR')
+    assert 0<frame['source_presented_at']<=frame['capture_started_at']<=frame['time'],frame
     page.evaluate("invoke({op:'stop'})")
     assert page.evaluate("media.getTracks()[0].readyState")=='ended'
     assert 'error' in page.evaluate("invoke({op:'pull'})")

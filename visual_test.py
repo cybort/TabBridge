@@ -114,6 +114,31 @@ class Visual(unittest.TestCase):
         self.assertLess(len(report["controls"]),40,report["controls"][:10])
         print("Noisy OCR fixture:",len(report["words"]),"raw words,",len(report["controls"]),"candidates,",sum(label in index for label in labels),"/3 true labels")
 
+    def test_bidi_guard_uses_distinct_verify_op(self):
+        from server import Bridge
+        async def scenario():
+            bridge=Bridge();bridge.peer=object()
+            ops=[];dispatched=[]
+            async def request(ws,op,args):
+                ops.append(op)
+                if op=="visual_mouse":
+                    return {"backend":"bidi","marker":args["marker"],"url":"http://fixture.invalid/"}
+                if op=="visual_verify":
+                    raise RuntimeError("Legacy verification operation unsupported")
+                if op=="verify":
+                    raise AssertionError("Guarded mouse must not downgrade")
+                return True
+            async def native_check(op,args,result,verify):
+                await verify()
+                dispatched.append(op)
+            bridge.request=request
+            with patch("server.native.dispatch",side_effect=native_check):
+                with self.assertRaisesRegex(RuntimeError,"Legacy verification"):
+                    await bridge.call("mouse",action="click",x=4,y=5,visual_frame=str(uuid4()),view_id=str(uuid4()))
+            self.assertEqual(ops,["visual_mouse","visual_verify","cleanup"])
+            self.assertEqual(dispatched,[])
+        asyncio.run(scenario())
+
     @unittest.skipUnless(os.name=="posix","executable fixture requires POSIX shebang")
     def test_ocr_cancel_and_output_bound(self):
         async def scenario():
