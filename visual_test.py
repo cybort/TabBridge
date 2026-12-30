@@ -4,7 +4,11 @@ import base64
 import hashlib
 import io
 import json
+import os
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -67,6 +71,27 @@ class Visual(unittest.TestCase):
         self.assertEqual(ocr.css_rect([20,30,80,18],image.size,[50,100,640,240]),[90,160,160,36])
         with patch("ocr.shutil.which",return_value=None), self.assertRaisesRegex(RuntimeError,"install Tesseract"):
             ocr.require_engine()
+
+    @unittest.skipUnless(os.name=="posix","executable fixture requires POSIX shebang")
+    def test_ocr_cancel_and_output_bound(self):
+        async def scenario():
+            with tempfile.TemporaryDirectory() as path:
+                root=Path(path);stub=root/"fake-ocr";pid_file=root/"pid"
+                stub.write_text(f"#!{sys.executable}\nimport os,time\nopen({str(pid_file)!r},'w').write(str(os.getpid()))\ntime.sleep(30)\n")
+                stub.chmod(0o700)
+                task=asyncio.create_task(ocr.recognize(str(stub),b"fixture","eng",11))
+                async with asyncio.timeout(2):
+                    while not pid_file.exists():await asyncio.sleep(.01)
+                    task.cancel()
+                    with self.assertRaises(asyncio.CancelledError):await task
+                pid=int(pid_file.read_text())
+                with self.assertRaises(ProcessLookupError):os.kill(pid,0)
+                # Excess output must fail and terminate rather than block on a full pipe.
+                stub.write_text(f"#!{sys.executable}\nimport sys,time\nsys.stdout.buffer.write(b'x'*{ocr.MAX_TSV+65536});sys.stdout.flush();time.sleep(30)\n")
+                async with asyncio.timeout(2):
+                    with self.assertRaisesRegex(RuntimeError,"output exceeded"):
+                        await ocr.recognize(str(stub),b"fixture","eng",11)
+        asyncio.run(scenario())
 
     def test_actual_local_tesseract(self):
         image=Image.new("RGB",(640,180),"white")

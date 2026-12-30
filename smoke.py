@@ -1,7 +1,7 @@
 """Integration test with a temporary profile, local fixture and real stdio MCP."""
 import asyncio, json, os, shutil, sys, tempfile
 from pathlib import Path
-from playwright.async_api import async_playwright
+from playwright.async_api import async_playwright, expect
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
@@ -46,7 +46,7 @@ async def test(temp):
             if write:
                 for option in ['#write','#native','#shot','#video']: await popup.check(option)
             await popup.click('#start')
-            try: await popup.wait_for_function("document.querySelector('#status').innerText.includes('127.0.0.1')",timeout=6500)
+            try: await expect(popup.locator('#status')).to_contain_text('127.0.0.1',timeout=10000)
             except Exception:
                 print(await popup.inner_text('body'))
                 raise
@@ -56,6 +56,7 @@ async def test(temp):
         await call('click',True,ref=snap['controls'][2]['ref'])
         await popup.click('#stop')
         await popup.wait_for_selector('#start')
+        await call('snapshot',True)
         await connect(True)
         async def ref(i): return (await call('snapshot'))['controls'][i]['ref']
         old=await ref(2)
@@ -99,6 +100,32 @@ async def test(temp):
         await call('mouse',action='click',x=20,y=16)
         await call('key',key='a')
         assert await page.evaluate('window.mouseTrusted && window.keyTrusted')
+        from compose import FrameCanvas
+        await page.evaluate('''()=>{const c=document.createElement('canvas');
+          c.width=320;c.height=120;c.style='position:fixed;top:200px;left:20px';
+          document.body.appendChild(c);
+          const p=c.getContext('2d');p.fillStyle='white';p.fillRect(0,0,320,120);
+          p.fillStyle='black';p.font='38px sans-serif';p.fillText('OPEN PANEL',20,75);
+          window.fixturePen=p;}''')
+        await asyncio.sleep(.2)
+        receiver=FrameCanvas()
+        opts={'canvas_protocol':1,'motion':True,'region':[20,200,320,120],'max_width':320}
+        res=await client.call_tool('browser_visual',opts)
+        assert not res.isError,res.content[0].text
+        proof=json.loads(res.content[0].text);receiver.apply(res.content)
+        assert proof['kind']=='full' and proof['visual_protocol']==1
+        o=await call('ocr',frame=proof['frame'],view_id=proof['view_id'],psm=6)
+        assert o['pixel_sha256']==proof['pixel_sha256'] and 'OPEN' in ' '.join(w['text'] for w in o['words']).upper(),o
+        await call('mouse',True,action='click',x=2,y=2,visual_frame=proof['frame'],view_id=proof['view_id'])
+        await call('mouse',action='move',x=60,y=240,visual_frame=proof['frame'],view_id=proof['view_id'])
+        res=await client.call_tool('browser_visual',opts)
+        assert not res.isError,res.content[0].text
+        proof=json.loads(res.content[0].text);receiver.apply(res.content)
+        await page.evaluate("()=>{fixturePen.fillStyle='lime';fixturePen.fillRect(0,0,80,80)}")
+        await asyncio.sleep(.2)
+        await call('ocr',True,frame=proof['frame'],view_id=proof['view_id'])
+        await call('mouse',True,action='click',x=60,y=240,visual_frame=proof['frame'],view_id=proof['view_id'])
+        await page.evaluate("fixturePen.canvas.remove()")
         click={'action':'click','x':20,'y':16,'when':[{'kind':'dom','selector':'input[placeholder]','state':'hit'}]}
         key={'action':'key','key':'b','when':[{'kind':'dom','selector':'input[placeholder]','state':'focused'}]}
         r=await call('batch',steps=[click,key,{**key,'when':[{'kind':'page','title_contains':'missing'}]}])

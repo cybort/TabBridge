@@ -1,0 +1,69 @@
+name: TabBridge and KeelTerm joint integration
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      keel_ref:
+        description: Full KeelTerm Git commit SHA (optional; defaults to tested pin)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  joint:
+    name: Joint ${{ matrix.browser }} model-wire integration
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [firefox, chrome]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Resolve exact KeelTerm commit
+        id: keel-ref
+        env:
+          REQUESTED_REF: ${{ inputs.keel_ref }}
+        run: |
+          set -euo pipefail
+          ref="${REQUESTED_REF:-$(cat docs/keelterm-integration-ref.txt)}"
+          [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "Expected a full KeelTerm commit SHA"; exit 1; }
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: cybort/AndroidHarness
+          ref: ${{ steps.keel-ref.outputs.ref }}
+          path: keelterm-src
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.0'
+          cache: false
+      - name: Build pinned KeelTerm desktop core
+        working-directory: keelterm-src/keelterm/core
+        env:
+          EXPECTED_REF: ${{ steps.keel-ref.outputs.ref }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_REF"
+          go build -o "$RUNNER_TEMP/keelterm" .
+          go version -m "$RUNNER_TEMP/keelterm" | tee "$RUNNER_TEMP/keelterm-build.txt"
+          grep -F "vcs.revision=$EXPECTED_REF" "$RUNNER_TEMP/keelterm-build.txt"
+          grep -F "vcs.modified=false" "$RUNNER_TEMP/keelterm-build.txt"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-eng
+      - run: python -m pip install -r requirements.txt playwright==1.62.0 aiohttp==3.14.5
+      - if: matrix.browser == 'firefox'
+        run: python -m playwright install --with-deps firefox
+      - if: matrix.browser == 'chrome'
+        run: python -m playwright install --with-deps chromium
+      - name: Synthetic page and actual local model API wire
+        run: python -u joint_e2e.py --tabbridge . --keel "$RUNNER_TEMP/keelterm" --browser "${{ matrix.browser }}"

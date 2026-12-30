@@ -76,6 +76,8 @@ async function cdp(s,op,a){
     const verdict=await guard(s,a);
     if(!verdict.ok)return verdict;
   }
+  if(a.visual_frame)await verifyVisual(s,{frame:a.visual_frame,view_id:a.view_id},false);
+  if(s.visual)s.visual.observedAt=0;
   const emit=async(kind,params)=>{
     check(s);
     await api.debugger.sendCommand(target,'Input.dispatch'+kind+'Event',params);
@@ -175,7 +177,6 @@ async function route(s,{op,args:a}){
     if(op==='mouse' && (a.x>=view.width || a.y>=view.height || (a.action==='drag' && (a.end_x>=view.width || a.end_y>=view.height)))) throw Error('Outside viewport');
     s.refs.clear();
     if(firefox) return {backend:'bidi',url:view.url,marker:a.marker};
-    if(s.visual)s.visual.observedAt=0;
     return cdp(s,op,a);
   }
   const id=a.ref?s.refs.get(a.ref):a.frame??0;
@@ -591,12 +592,17 @@ function frameMode(valid,prev,a,area,total,reuse=0){
   if(a.key_mode!=='fixed' && area/total>=a.scene_threshold)return 'scene';
   return 'delta';
 }
+function freshTimestamp(time,limit){
+  const age=Date.now()-time;
+  return Number.isFinite(age)&&age>=0&&age<=limit;
+}
 function measureVisual(s,a,signature,frame,sample){
   const settings=[signature,a.stable_ms??500,a.change_threshold??.002].join('/');
   if(s.observation?.settings!==settings)s.observation={settings,cadence:new VisualCadence.Cadence({
     fps:8,min_fps:1,stable_ms:a.stable_ms??500,change_threshold:a.change_threshold??.002})};
   const id=frame.stream?frame.stream+':'+frame.sequence:crypto.randomUUID();
   const q=s.observation.cadence.observe(sample,frame.time??Date.now(),signature,id);
+  if(frame.stream&&!freshTimestamp(frame.time,2200))return {stable:false,stable_for_ms:0,changed_ratio:null,observations:q.samples};
   return {stable:q.stable,stable_for_ms:q.stable_for_ms,changed_ratio:q.changed_ratio,observations:q.samples};
 }
 async function prepareVisual(s,a,options={}){
@@ -673,6 +679,7 @@ async function visual(s,a,candidate=null,timedOut=false){
       kind:'unchanged',frame:prev.id,base:prev.id,delta_payload_ratio:0};
   };
   if(valid&&samePixels(prev.pixels,pixels))return unchanged();
+  if(!canvas)throw Error('Visual reference invalidated; observe again');
   const full=[0,0,w,h];
   const prediction=valid&&a.motion?predict(prev.pixels,pixels,w,h):{copies:[],reuse:0};
   let rects=valid?changed(prediction.predicted||prev.pixels,pixels,w,h,a.max_patches,a.motion):[full];
@@ -720,13 +727,13 @@ async function verifyVisual(s,a,includeImage){
   if(!s.shot)throw Error('Screenshot permission required');
   const prev=s.visual;
   if(!prev||prev.meta.visual_protocol!==1||prev.id!==a.frame||prev.meta.view_id!==a.view_id||
-    prev.generation!==s.activation||Date.now()-prev.observedAt>10000||
+    prev.generation!==s.activation||!freshTimestamp(prev.observedAt,10000)||
     prev.stream&&s.stream?.id!==prev.stream)
     throw Error('Stale visual frame; observe again');
   await foreground(s);
   const c=await prepareVisual(s,prev.args,{skipObservation:true});
   if(s.visual!==prev||c.signature!==prev.signature||!samePixels(c.pixels,prev.pixels)||
-    Date.now()-(c.frame.time??0)>2000)
+    !freshTimestamp(c.frame.time,2000))
     throw Error('Visual frame changed or stale; observe again');
   const result={frame:prev.id,view_id:prev.meta.view_id,size:prev.meta.size,region:prev.meta.region,
     viewport:prev.meta.viewport,pixel_sha256:prev.meta.pixel_sha256,valid_for_ms:Math.max(0,10000-(Date.now()-prev.observedAt))};
@@ -735,8 +742,9 @@ async function verifyVisual(s,a,includeImage){
     if(result.image.length>7*1024*1024)throw Error('OCR image exceeds limit; choose a smaller region');
   }
   await foreground(s);check(s);
-  if(s.visual!==prev||s.activation!==prev.generation||Date.now()-prev.observedAt>10000||
+  if(s.visual!==prev||s.activation!==prev.generation||!freshTimestamp(prev.observedAt,10000)||
     prev.stream&&s.stream?.id!==prev.stream)throw Error('Visual frame changed or stale; observe again');
+  result.valid_for_ms=Math.max(0,10000-(Date.now()-prev.observedAt));
   return result;
 }
 // A single capture serves all pixel probes in one evaluation. Never mutate the visual reference here.
@@ -902,7 +910,9 @@ async function streamControl(s,a){
     live(s,st);
   }catch(e){if(st===s.stream)endStream(s,e.message);throw e;}
   const {target_fps,stable,stable_for_ms,changed_ratio,samples,overwritten,observed_fps}=info;
-  return {running:true,backend:st.backend,fps_cap:st.fps,target_fps,stable,stable_for_ms,changed_ratio,
+  const fresh=freshTimestamp(info.time,2200);
+  return {running:true,backend:st.backend,fps_cap:st.fps,target_fps,stable:fresh&&stable,
+    stable_for_ms:fresh?stable_for_ms:0,changed_ratio:fresh?changed_ratio:null,
     samples,overwritten,observed_fps,sequence:info.sequence,age_ms:Date.now()-info.time,
     expires_ms:Math.max(0,st.until-Date.now())};
 }

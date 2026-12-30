@@ -87,6 +87,9 @@ async def recognize(executable, png, lang, psm):
         reader.cancel()
         writer.cancel()
         await asyncio.gather(reader, writer, return_exceptions=True)
+        # Child is terminated; drain at most the bounded pipe/reader buffers so wait
+        # cannot hang waiting for pipe EOF after output-limit or timeout cancellation.
+        await proc.stdout.read()
         await proc.wait()
 
 

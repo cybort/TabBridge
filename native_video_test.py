@@ -10,6 +10,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from compose import FrameCanvas
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from playwright.async_api import async_playwright
@@ -82,6 +83,7 @@ window.animate=()=>{interval=setInterval(()=>{pen.fillStyle=i++%2?'#f00':'#00f';
             assert not res.isError,res.content[0].text
             m=json.loads(res.content[0].text)
             assert m["format"]=="png" and m["visual_protocol"]==1 and len(res.content)==2
+            canvas=FrameCanvas();canvas.apply(res.content)
             await page.evaluate("quiet()")
             for _ in range(24):
                 await asyncio.sleep(.2)
@@ -96,6 +98,11 @@ window.animate=()=>{interval=setInterval(()=>{pen.fillStyle=i++%2?'#f00':'#00f';
             assert not st["stable"] and st["target_fps"]==8,st
             print("Native Chrome stream adaptive status",st)
             assert not (await invoke("stream",action="stop"))["running"]
+            for _ in range(30):
+                active=await worker.evaluate("async()=> (await chrome.tabCapture.getCapturedTabs()).filter(x=>x.status==='active').length")
+                if not active:break
+                await asyncio.sleep(.1)
+            assert not active,"tabCapture remained active after stop"
             await invoke("release")
         finally:
             await ctx.close()

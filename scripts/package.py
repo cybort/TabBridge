@@ -10,7 +10,7 @@ COMMON = (
     "server.py", "native.py", "compose.py", "ocr.py", "setup.sh", "setup.cmd",
     "requirements.txt", "README.md", "LICENSE", "docs/README.zh-CN.md",
     "management_test.cjs", "motion_test.cjs", "tiles_test.cjs", "cadence_test.cjs", "visual_test.py",
-    "package.json", "package-lock.json", "docs/VISUAL-PROTOCOL-v1.md",
+    "package.json", "package-lock.json", "docs/VISUAL-PROTOCOL-v1.md", "docs/keelterm-integration-ref.txt", "joint_e2e.py",
 )
 EXTRA = {
     "Chrome": ("mock.cjs", "integration.py", "smoke.py", "video_test.py", "native_video_test.py"),
