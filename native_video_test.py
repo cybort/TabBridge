@@ -52,11 +52,19 @@ async def test(temp):
             worker=next(iter(ctx.service_workers),None) or await ctx.wait_for_event("serviceworker",timeout=15000)
             page=ctx.pages[0]
             await page.route("http://127.0.0.1/**",lambda r:r.fulfill(content_type="text/html",body="""<!DOCTYPE html>
-<title>TabBridge Native Fixture</title><body style="margin:0"><canvas width="1280" height="720"></canvas>
-<script>let canvas=document.querySelector('canvas'),pen=canvas.getContext('2d');
-let i=0,interval=setInterval(()=>{pen.fillStyle=i++%2?'#f00':'#00f';pen.fillRect(0,0,1280,720)},100);
-window.quiet=()=>{clearInterval(interval);pen.fillStyle='#00a000';pen.fillRect(0,0,1280,720)};
-window.animate=()=>{interval=setInterval(()=>{pen.fillStyle=i++%2?'#f00':'#00f';pen.fillRect(0,0,1280,720)},90)};
+<title>TabBridge Native Fixture</title><body style="margin:0"><canvas style="display:block"></canvas>
+<script>let canvas=document.querySelector('canvas'),pen=canvas.getContext('2d');canvas.width=innerWidth;canvas.height=innerHeight;
+let i=0,interval;
+function render(color){
+ const w=canvas.width,h=canvas.height,rw=Math.round(w*.12),rh=Math.round(h*.12);
+ pen.fillStyle=color;pen.fillRect(0,0,w,h);
+ for(const [x,y,c] of [[0,0,'#fff'],[w-rw,0,'#ff0'],[0,h-rh,'#0f0'],[w-rw,h-rh,'#0ff']]){
+   pen.fillStyle=c;pen.fillRect(x,y,rw,rh);
+ }
+}
+window.quiet=()=>{clearInterval(interval);render('#00a000')};
+window.animate=()=>{clearInterval(interval);interval=setInterval(()=>render(i++%2?'#f00':'#00f'),90)};
+animate();
 </script>"""))
             await page.goto("http://127.0.0.1/fixture")
             await page.bring_to_front()
@@ -84,6 +92,18 @@ window.animate=()=>{interval=setInterval(()=>{pen.fillStyle=i++%2?'#f00':'#00f';
             m=json.loads(res.content[0].text)
             assert m["format"]=="png" and m["visual_protocol"]==1 and len(res.content)==2
             canvas=FrameCanvas();canvas.apply(res.content)
+            # A scaled tab track can differ in RGB due to video encoding, but
+            # all four uniquely colored viewport corners must map to their expected
+            # normalized positions, not a larger screen raster/letterbox.
+            w,h=canvas.image.size
+            markers=[(.05,.05,(255,255,255)),(.95,.05,(255,255,0)),
+                     (.05,.95,(0,255,0)),(.95,.95,(0,255,255))]
+            colors=[]
+            for x,y,expected in markers:
+                observed=canvas.image.getpixel((round((w-1)*x),round((h-1)*y)))
+                colors.append(observed)
+                assert all(abs(a-b)<=50 for a,b in zip(observed,expected)),(m,observed,expected)
+            print('TAB VIDEO GEOMETRY',m['viewport'],m['size'],'corner colors',colors,flush=True)
             await page.evaluate("quiet()")
             for _ in range(24):
                 await asyncio.sleep(.2)

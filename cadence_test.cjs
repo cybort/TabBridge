@@ -24,7 +24,7 @@ console.log('PASS adaptive rate, quiet hysteresis, duplicate/gap/reset, cumulati
 
 const fs=require('node:fs'),vm=require('node:vm');
 const src=fs.readFileSync('extension/worker.js','utf8');
-const geometry=vm.runInNewContext(src.slice(src.indexOf('function sameGeometry('),src.indexOf('function freshTimestamp('))+';validateCaptureGeometry');
+const {validateCaptureGeometry:geometry,sameGeometry,videoTargetSize}=vm.runInNewContext(src.slice(src.indexOf('function sameGeometry('),src.indexOf('function freshTimestamp('))+';({validateCaptureGeometry,sameGeometry,videoTargetSize})');
 const view={width:1280,height:720,pixelRatio:1,visualScale:1,visualOffsetX:0,visualOffsetY:0,visualWidth:1265,visualHeight:720};
 assert.doesNotThrow(()=>geometry(view,1280,720));
 assert.doesNotThrow(()=>geometry({...view,pixelRatio:2},2560,1440));
@@ -35,4 +35,12 @@ assert.throws(()=>geometry({...view,visualScale:1.5},1280,720),/Pinch/);
 assert.throws(()=>geometry({...view,visualOffsetX:10},1280,720),/Pinch/);
 assert.doesNotThrow(()=>geometry(view,640,360,[640,360])); // verified tab video downsample
 assert.throws(()=>geometry(view,640,360,[1280,720]),/track geometry/);
+assert(!sameGeometry(view,{...view,pixelRatio:2}));
+assert(!sameGeometry(view,{...view,visualOffsetX:10}));
+assert(sameGeometry(view,{...view}));
+const native=videoTargetSize({...view,width:1280,height:813});
+assert.deepEqual([native.maxWidth,native.maxHeight],[1280,812]);
+assert.doesNotThrow(()=>geometry({...view,width:1280,height:813},native.maxWidth,native.maxHeight,[native.maxWidth,native.maxHeight]));
+const hi=videoTargetSize({...view,width:5120,height:2880,pixelRatio:2});
+assert(hi.maxWidth*hi.maxHeight<=8500000);
 console.log('PASS DPR, uniform/anisotropic clipping rejection, pinch offset and video track geometry');

@@ -23,8 +23,14 @@ async function handleVideo(m){
     const s=state={id:m.id,sequence:0,cadence:new VisualCadence.Cadence(m)};
     s.expiry=setTimeout(()=>end(s),Math.max(0,m.until-Date.now()));
     try{
-      s.media=await navigator.mediaDevices.getUserMedia({audio:false,video:{mandatory:{
-        chromeMediaSource:'tab',chromeMediaSourceId:m.streamId,maxFrameRate:m.fps}}});
+      const mandatory={chromeMediaSource:'tab',chromeMediaSourceId:m.streamId,maxFrameRate:m.fps};
+      // Default Chrome track may be sized to the physical screen rather than the tab
+      // and contain letterboxing. Request proportional upper bounds, without min
+      // constraints which might resize the actual web contents to a fixed aspect.
+      if(Number.isInteger(m.maxWidth)&&Number.isInteger(m.maxHeight)&&m.maxWidth>=2&&m.maxHeight>=2&&m.maxWidth*m.maxHeight<=8500000){
+        mandatory.maxWidth=m.maxWidth;mandatory.maxHeight=m.maxHeight;
+      }
+      s.media=await navigator.mediaDevices.getUserMedia({audio:false,video:{mandatory}});
       if(state!==s)throw Error('Capture interrupted');
       const track=s.media.getVideoTracks()[0];
       track.onended=()=>end(s);

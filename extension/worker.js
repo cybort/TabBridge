@@ -614,6 +614,14 @@ function validateCaptureGeometry(v,bw,bh,videoTrack=null){
     throw Error('Capture pixel scale mismatch: bitmap '+bw+'x'+bh+', CSS '+v.width+'x'+v.height+' @ DPR '+v.pixelRatio+'; reset viewport emulation');
   }
 }
+function videoTargetSize(view){
+  const w=view.width*view.pixelRatio,h=view.height*view.pixelRatio;
+  if(!Number.isFinite(w)||!Number.isFinite(h)||w<2||h<2)throw Error('Untrusted tab size for video capture');
+  const scale=Math.min(1,Math.sqrt(8500000/(w*h)));
+  // Even upper bounds fit YUV encoders and preserve the tab's physical aspect.
+  // Do not impose a fixed preferred viewport size on Chromium.
+  return {maxWidth:Math.max(2,Math.floor(w*scale/2)*2),maxHeight:Math.max(2,Math.floor(h*scale/2)*2)};
+}
 function freshTimestamp(time,limit){
   const age=Date.now()-time;
   return Number.isFinite(age)&&age>=0&&age<=limit;
@@ -795,7 +803,7 @@ async function sample(s,conditions){
       }
       if(count/(n*n)<fraction)return {blocked:'pixel',index:c.index};
     }
-    return {ok:true,width:v.width,height:v.height};
+    return {ok:true,geometry:v};
   }finally{bmp.close();}
 }
 async function guard(s,a,post=false){
@@ -825,7 +833,7 @@ async function guard(s,a,post=false){
     const v=await send(s,0,'probe',{native:true});
     check(s);
     if(generation!==s.activation||normalize(v.url)!==s.url)throw Error('Tab or document changed');
-    if(shot.width && (shot.width!==v.width||shot.height!==v.height))throw Error('Viewport changed');
+    if(shot.geometry&&!sameGeometry(shot.geometry,v))throw Error('Capture geometry changed before input');
     if(!post && a.action!=='key' && (a.x>=v.width||a.y>=v.height||
         (a.action==='drag'&&(a.end_x>=v.width||a.end_y>=v.height))))throw Error('Outside viewport');
     if(result.ok||performance.now()>=deadline)return result;
@@ -922,7 +930,7 @@ async function streamControl(s,a){
         live(s,st);
         const streamId=await api.tabCapture.getMediaStreamId({targetTabId:s.tabId});
         live(s,st);
-        await media({op:'start',id:st.id,streamId,until:st.until,...options});
+        await media({op:'start',id:st.id,streamId,until:st.until,...videoTargetSize(st.viewport),...options});
       }else await tick(s,st);
       live(s,st);
       api.action.setBadgeText({text:'REC'});
