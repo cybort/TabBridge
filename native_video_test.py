@@ -68,12 +68,40 @@ animate();
 </script>"""))
             await page.goto("http://127.0.0.1/fixture")
             await page.bring_to_front()
-            proc=await asyncio.create_subprocess_exec("xdotool","search","--sync","--onlyvisible","--name","TabBridge Native Fixture",stdout=asyncio.subprocess.PIPE)
-            out,_=await asyncio.wait_for(proc.communicate(),15);assert proc.returncode==0
-            window=out.decode().splitlines()[-1]
+            async def xdotool(*args,timeout=4):
+                proc=await asyncio.create_subprocess_exec("xdotool",*args,
+                    stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE)
+                try:
+                    out,err=await asyncio.wait_for(proc.communicate(),timeout)
+                    return proc.returncode,out.decode(errors="replace"),err.decode(errors="replace")
+                except TimeoutError:
+                    proc.kill();await proc.wait()
+                    return 1,"","X11 command timed out"
+            # Chromium can replace its initial X11 window during browser startup.
+            # Retry only discovery/focus, never a dispatched toolbar action.
+            focused=False;diagnostic=""
+            for _ in range(30):
+                await page.bring_to_front()
+                code,out,err=await xdotool("search","--onlyvisible","--name","TabBridge Native Fixture")
+                diagnostic=err
+                if code==0:
+                    for window in reversed(out.splitlines()):
+                        code,_,err=await xdotool("windowfocus","--sync",window)
+                        diagnostic=err
+                        if code:continue
+                        code,focus,err=await xdotool("getwindowfocus")
+                        diagnostic=err
+                        if code:continue
+                        code,title,err=await xdotool("getwindowname",focus.strip())
+                        diagnostic=err
+                        if code==0 and "TabBridge Native Fixture" in title:
+                            focused=True;break
+                if focused:break
+                await asyncio.sleep(.15)
+            assert focused,"Unable to focus Chrome's live fixture window: "+diagnostic
             # Real keyboard command routed by browser UI, not CDP page key injection.
-            click=await asyncio.create_subprocess_exec("xdotool","windowfocus","--sync",window,"key","alt+shift+y")
-            assert await click.wait()==0
+            code,_,err=await xdotool("key","alt+shift+y")
+            assert code==0,err
             async def invoke(name,**args):
                 r=await client.call_tool("browser_"+name,args)
                 assert not r.isError,r.content[0].text[:600]

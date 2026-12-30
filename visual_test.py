@@ -58,6 +58,32 @@ class Visual(unittest.TestCase):
         self.assertEqual(canvas.apply([text(unchanged)]).tobytes(),target.tobytes())
         with self.assertRaises(ValueError):canvas.apply([text(unchanged),block(patchimg)])
 
+    def test_negotiated_pixel_and_effective_alpha_limits(self):
+        frame,view=map(str,[uuid4(),uuid4()])
+        image=Image.new("RGB",(8,6),(12,34,56))
+        meta=dict(visual_protocol=1,view_id=view,frame=frame,base=None,kind="full",format="png",
+                  size=[8,6],region=[0,0,8,6],viewport=[8,6],rect=[0,0,8,6],pixel_sha256=digest(image))
+        canvas=FrameCanvas();canvas.apply([text(meta),block(image)])
+        with self.assertRaisesRegex(ValueError,"Negotiated pixel limit"):
+            canvas.apply([text({**meta,"size":[2000,1200],"rect":[0,0,2000,1200]})])
+        self.assertEqual(canvas.frame,frame)
+        palette=Image.new("P",(8,6),0);palette.putpalette([12,34,56]+[0,0,0]*255)
+        assert palette.convert("RGB").tobytes()==image.tobytes()
+        def png_block(im,**options):
+            buf=io.BytesIO();im.save(buf,format="PNG",**options)
+            return ImageContent(type="image",mimeType="image/png",data=base64.b64encode(buf.getvalue()).decode())
+        # Opaque palette image is valid; tRNS applies alpha even without an A band.
+        canvas.apply([text(meta),png_block(palette)])
+        for b in [png_block(palette,transparency=0),png_block(image,transparency=(12,34,56)),
+                  png_block(Image.new("RGBA",image.size,(12,34,56,80)))]:
+            with self.assertRaisesRegex(ValueError,"Nonopaque"):
+                canvas.apply([text(meta),b])
+            with self.assertRaisesRegex(ValueError,"Nonopaque"):
+                ocr.frame_image({**meta,"image":b.data},frame,view)
+            self.assertEqual(canvas.image.tobytes(),image.tobytes())
+        canvas.apply([text(meta),png_block(Image.new("RGBA",image.size,(12,34,56,255)))])
+        self.assertEqual(canvas.image.tobytes(),image.tobytes())
+
     def test_bounded_tsv_and_rectangle_index(self):
         header="level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
         row="5\t1\t1\t1\t1\t1\t20\t30\t80\t18\t96\tOPEN\n"

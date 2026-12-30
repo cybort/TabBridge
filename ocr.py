@@ -10,6 +10,7 @@ from collections import defaultdict
 from time import perf_counter
 
 from PIL import Image
+from compose import opaque_rgb
 
 MAX_PIXELS = 2_200_000
 MAX_PNG = 5 * 1024 * 1024
@@ -40,7 +41,7 @@ def frame_image(data, frame, view_id):
     with Image.open(io.BytesIO(png), formats=("PNG",)) as original:
         if original.size != (w, h):
             raise ValueError("OCR image dimensions do not match visual frame")
-        image = original.convert("RGB")
+        image = opaque_rgb(original)
     if hashlib.sha256(image.tobytes()).hexdigest() != data.get("pixel_sha256"):
         raise ValueError("OCR image hash does not match visual frame")
     return png, image

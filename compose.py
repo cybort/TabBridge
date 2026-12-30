@@ -10,6 +10,16 @@ from PIL import Image
 UUID = re.compile(r"^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$")
 HASH = re.compile(r"^[a-f0-9]{64}$")
 
+def opaque_rgb(image):
+    """Check effective alpha, including PNG palette or color-key tRNS."""
+    if image.mode=="RGB" and "transparency" not in image.info:
+        return image.copy()
+    rgba=image.convert("RGBA")
+    if rgba.getchannel("A").getextrema()!=(255,255):
+        raise ValueError("Nonopaque image")
+    return rgba.convert("RGB")
+
+
 class FrameCanvas:
     def __init__(self):
         self.frame = self.image = self.view_id = None
@@ -28,6 +38,8 @@ class FrameCanvas:
         if "visual_protocol" in m and not negotiated:
             raise ValueError("Unsupported visual protocol")
         if negotiated:
+            if w*h>2_200_000:
+                raise ValueError("Negotiated pixel limit exceeded")
             if not UUID.fullmatch(m.get("view_id","")) or not UUID.fullmatch(m.get("frame","")) or not HASH.fullmatch(m.get("pixel_sha256","")):
                 raise ValueError("Invalid negotiated frame identity")
             if m.get("format")!="png":
@@ -81,9 +93,7 @@ class FrameCanvas:
             with Image.open(io.BytesIO(decoded),formats=("PNG",) if negotiated else ("PNG","JPEG")) as tile:
                 if tile.size!=(rw,rh):
                     raise ValueError("Patch size mismatch")
-                if negotiated and "A" in tile.getbands() and tile.getchannel("A").getextrema()!=(255,255):
-                    raise ValueError("Nonopaque image")
-                canvas.paste(tile.convert("RGB"),(x,y))
+                canvas.paste(opaque_rgb(tile) if negotiated else tile.convert("RGB"),(x,y))
         if negotiated and hashlib.sha256(canvas.tobytes()).hexdigest()!=m["pixel_sha256"]:
             raise ValueError("Frame hash mismatch. Request full frame")
         self.image,self.frame,self.view_id=canvas,m['frame'],m.get("view_id")
