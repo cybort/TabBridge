@@ -1,3 +1,5 @@
+> 本文保留 v2.4 历史说明。v2.5 新增自适应采样、视觉稳定等待、协商画布、本地 OCR 及视觉控件候选索引；升级时请同时更新服务和扩展并按英文 [README](../README.md) 与 [v1 视觉协议](VISUAL-PROTOCOL-v1.md) 安装依赖。OCR 候选并非 DOM 引用，不代表可点击。
+
 # TabBridge 2.4 · Chrome / Firefox 桌面版
 
 两个发行包各自包含完整的 stdio MCP 服务与对应浏览器的 extension 目录。Python 3.11+，推荐 3.12。Chrome 116+ 或 Firefox 140+。Agent 与浏览器需运行在同一台电脑、同一网络命名空间。服务同时只接受一个页面。

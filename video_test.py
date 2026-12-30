@@ -17,6 +17,7 @@ with sync_playwright() as p:
       Object.defineProperty(navigator,'mediaDevices',{value:{getUserMedia:async()=>window.media}});
       window.invoke=m=>new Promise(resolve=>listener({target:'video',id:'s',...m},{id:'test'},resolve));
     }""")
+    page.add_script_tag(path=str(Path(__file__).parent/'extension/cadence.js'))
     page.add_script_tag(path=str(Path(__file__).parent/'extension/video.js'))
     result=page.evaluate("invoke({op:'start',fps:10,until:Date.now()+8000})")
     print(result)
@@ -24,6 +25,7 @@ with sync_playwright() as p:
     page.wait_for_timeout(700)
     frame=page.evaluate("invoke({op:'pull'})")
     assert frame['sequence']>1 and frame['raw'].startswith('iVBOR')
+    assert 0<frame['source_presented_at']<=frame['capture_started_at']<=frame['time'],frame
     page.evaluate("invoke({op:'stop'})")
     assert page.evaluate("media.getTracks()[0].readyState")=='ended'
     assert 'error' in page.evaluate("invoke({op:'pull'})")

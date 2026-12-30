@@ -88,21 +88,51 @@ class Bridge:
                 raise RuntimeError("Session changed")
             if op in ("mouse", "key"):
                 args["marker"] = secrets.token_hex(16)
-            result = await self.request(ws, op, args)
-            if op in ("mouse", "key") and result.get("backend") == "bidi":
-                async def verify():
-                    await self.request(ws, "verify", {"marker":args["marker"]})
-                try:
-                    await native.dispatch(op,args,result,verify)
-                except Exception as exc:
-                    raise RuntimeError(f"Firefox BiDi input failed ({exc}). Check port 9222, page focus and outcome before retry.") from exc
-                finally:
-                    if self.peer is ws:
-                        await self.request(ws, "cleanup", {"marker":args["marker"]})
-                result = {"dispatched":op, "backend":"bidi"}
-            if op in ("screenshot","visual"):
-                return result
-            return json.dumps(result, ensure_ascii=False)
+            try:
+                guarded = op=="mouse" and args.get("visual_frame") is not None
+                # A distinct wire operation is essential: old extensions ignore
+                # extra mouse arguments and would otherwise dispatch unguarded input.
+                wire_op = "visual_mouse" if guarded else op
+                result = await self.request(ws, wire_op, args)
+                if op in ("mouse", "key") and result.get("backend") == "bidi":
+                    async def verify():
+                        verify_op = "visual_verify" if guarded else "verify"
+                        await self.request(ws, verify_op, {k:args[k] for k in ("marker","visual_frame","view_id","x","y","end_x","end_y") if k in args})
+                    try:
+                        await native.dispatch(op,args,result,verify)
+                    except Exception as exc:
+                        raise RuntimeError(f"Firefox BiDi input failed ({exc}). Check port 9222, page focus and outcome before retry.") from exc
+                    finally:
+                        if self.peer is ws:
+                            await self.request(ws, "cleanup", {"marker":args["marker"]})
+                    result = {"dispatched":op, "backend":"bidi"}
+                if op in ("screenshot","visual"):
+                    return result
+                return json.dumps(result, ensure_ascii=False)
+            except asyncio.CancelledError:
+                await asyncio.shield(ws.close())
+                raise
+
+    async def ocr(self, frame, view_id, lang, psm):
+        import ocr
+        executable = ocr.require_engine()
+        ws = self.peer
+        if ws is None:
+            raise RuntimeError("No authorized page")
+        async with self.lock:
+            if ws is not self.peer:
+                raise RuntimeError("Session changed")
+            try:
+                data = await self.request(ws, "ocr_capture", {"frame":frame,"view_id":view_id})
+                report = await ocr.analyze(executable,data,frame,view_id,lang,psm)
+                live = await self.request(ws,"ocr_verify",{"frame":frame,"view_id":view_id})
+                if live.get("pixel_sha256")!=report["pixel_sha256"] or live.get("frame")!=frame or live.get("view_id")!=view_id:
+                    raise RuntimeError("Visual frame changed; observe again")
+                report["valid_for_ms"]=live["valid_for_ms"]
+                return json.dumps(report,ensure_ascii=False,separators=(",",":"))
+            except asyncio.CancelledError:
+                await asyncio.shield(ws.close())
+                raise
 
     async def batch(self,steps):
         ws=self.peer
@@ -257,15 +287,34 @@ async def browser_screenshot() -> Image:
 
 
 Coord = Annotated[int, Field(ge=0, le=32767)]
+FrameID = Annotated[str,Field(pattern=r"^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$")]
+StableMs = Annotated[int,Field(ge=100,le=3000)]
+ChangeThreshold = Annotated[float,Field(ge=0,le=0.1,allow_inf_nan=False)]
 
 
 @app.tool()
 async def browser_stream(action: Literal["start","status","stop"],
                          backend: Literal["auto","video","sample"]="auto",
                          fps: Annotated[int,Field(ge=1,le=30)]=8,
-                         ttl_s: Annotated[int,Field(ge=5,le=600)]=120) -> str:
-    """Start explicitly authorized foreground capture. Auto selects Chrome tab video or Firefox periodic sampling. Only the newest frame is retained. Pull via browser_visual(source='latest' or 'next'). Stop when finished."""
-    return await bridge.call("stream",action=action,backend=backend,fps=fps,ttl_s=ttl_s)
+                         ttl_s: Annotated[int,Field(ge=5,le=600)]=120,
+                         adaptive: bool=False,
+                         min_fps: Annotated[int,Field(ge=1,le=30)]=1,
+                         stable_ms: StableMs=500,
+                         change_threshold: ChangeThreshold=.002) -> str:
+    """Control separately authorized foreground capture. Optional adaptive sampling uses fps as a cap and min_fps after a sampled quiet interval. Stability is a low-resolution pixel estimate, not proof of page readiness. Status includes rate, quiet duration, samples and overwritten unpulled samples. Latest sample only; stop when finished."""
+    if action=="start" and min_fps>fps:
+        raise ValueError("min_fps must not exceed fps")
+    result=await bridge.call("stream",action=action,backend=backend,fps=fps,ttl_s=ttl_s,
+                             adaptive=adaptive,min_fps=min_fps,stable_ms=stable_ms,
+                             change_threshold=change_threshold)
+    if action=="start" and adaptive:
+        status=json.loads(result)
+        if status.get("running") and "target_fps" not in status:
+            # Old extensions cannot honor adaptive sampling. Stop the started stream rather
+            # than quietly running fixed capture while claiming it is adaptive.
+            await bridge.call("stream",action="stop")
+            raise RuntimeError("Extension lacks adaptive sampling; update the extension")
+    return result
 
 
 @app.tool(structured_output=False)
@@ -278,13 +327,27 @@ async def browser_visual(base: Annotated[str,Field(max_length=64)] | None=None,
                          key_interval: Annotated[int,Field(ge=1,le=600)]=30,
                          scene_threshold: Annotated[float,Field(ge=0.1,le=1.0)]=0.60,
                          max_patches: Annotated[int,Field(ge=1,le=12)]=8,
-                         wait_ms: Annotated[int,Field(ge=0,le=4000)]=0) -> list[TextContent | ImageContent]:
-    """Observe Canvas/WebGL. snapshot captures now. latest/next require browser_stream. With motion=true use PNG and copy each copies[].src=[x,y] from immutable base to dst=[x,y,w,h] before applying patches. Key interval counts changed outputs, hybrid also resets on residual scene change. First omit base. Then pass last frame ID and same options to get full, patch, patches or unchanged. patches[i].rect and .css correspond to the ith image in order. Set max_patches=1 for legacy readers. Region is [x,y,width,height] in top CSS pixels. css gives image bounds for mouse mapping. rect is the pixel patch within size. wait_ms polls unchanged frames until change or soft timeout. Omit base to resync."""
+                         wait_ms: Annotated[int,Field(ge=0,le=4000)]=0,
+                         canvas_protocol: Literal[1] | None=None,
+                         wait_stable_ms: Annotated[int,Field(ge=0,le=4000)]=0,
+                         stable_ms: StableMs=500,
+                         change_threshold: ChangeThreshold=.002) -> list[TextContent | ImageContent]:
+    """Observe Canvas/WebGL. snapshot captures now; latest/next require browser_stream. motion=true uses PNG and copies immutable-base pixels before patches. canvas_protocol=1 negotiates exact opaque RGB SHA-256, view ID, bounded PNG deltas; requires motion=true. First omit base; pass returned frame and same options on the next call. Unknown base resets full. Image blocks follow patches[].rect or top-level rect. Region/region-relative pixels map to top-level CSS viewport. wait_ms waits for change, OR wait_stable_ms waits for sampled quiet duration (stable_ms); returns final frame with stable_wait_timed_out if not quiet. Stability is an estimate, not business/DOM readiness. Omit base to resync."""
     if region and (not region[2] or not region[3]):
         raise ValueError("Region must have positive width and height")
+    if canvas_protocol is not None and (canvas_protocol!=1 or not motion):
+        raise ValueError("canvas_protocol=1 requires motion=true")
+    if wait_ms and wait_stable_ms:
+        raise ValueError("Choose wait_ms or wait_stable_ms, not both")
     data=await bridge.call("visual",base=base,region=region,max_width=max_width,
                            max_patches=max_patches,wait_ms=wait_ms,source=source,motion=motion,
-                           key_mode=key_mode,key_interval=key_interval,scene_threshold=scene_threshold)
+                           key_mode=key_mode,key_interval=key_interval,scene_threshold=scene_threshold,
+                           canvas_protocol=canvas_protocol,wait_stable_ms=wait_stable_ms,stable_ms=stable_ms,
+                           change_threshold=change_threshold)
+    if canvas_protocol==1 and data.get("visual_protocol")!=1:
+        raise RuntimeError("Extension lacks negotiated canvas support; update the extension")
+    if wait_stable_ms and "stable_wait_timed_out" not in data:
+        raise RuntimeError("Extension lacks visual stability support; update the extension")
     images=data.pop("images",[])
     if "image" in data: images=[data.pop("image")]
     result=[TextContent(type="text",text=json.dumps(data,separators=(",",":")))]
@@ -294,13 +357,25 @@ async def browser_visual(base: Annotated[str,Field(max_length=64)] | None=None,
 
 
 @app.tool()
+async def browser_ocr(frame: FrameID,view_id: FrameID,
+                      lang: Annotated[str,Field(pattern=r"^[a-z][a-z0-9_]{1,15}(\+[a-z][a-z0-9_]{1,15}){0,2}$",max_length=50)]="eng",
+                      psm: Literal[3,6,11]=11) -> str:
+    """Local Tesseract OCR of the current canvas_protocol=1 frame. Requires live screenshot grant and fresh unchanged framebuffer before and after OCR. Language packs are explicitly installed by the user, never fetched. Returns frame-bound OCR words and heuristic visual text/rectangle control candidates with CSS coordinates. Candidates are untrusted observations, not clickable refs. For explicit native mouse action, pass visual_frame and view_id to browser_mouse to revalidate."""
+    return await bridge.ocr(frame,view_id,lang,psm)
+
+
+@app.tool()
 async def browser_mouse(action: Literal["move","click","double","drag","wheel"], x: Coord, y: Coord,
                         end_x: Coord | None=None, end_y: Coord | None=None,
-                        dy: Annotated[int,Field(ge=-5000,le=5000)]=0) -> str:
-    """Native browser mouse. Top viewport CSS pixels. Drag needs end_x/end_y. Wheel uses dy."""
+                        dy: Annotated[int,Field(ge=-5000,le=5000)]=0,
+                        visual_frame: FrameID | None=None, view_id: FrameID | None=None) -> str:
+    """Native browser mouse; top-level CSS pixels. Optional visual_frame and view_id revalidate the exact live observation and bounds before dispatch. Requires native input/write grants independently. Drag needs end_x/end_y. Wheel uses dy. Guarded visual action is not atomic with page scripts: verify outcome."""
     if action == "drag" and (end_x is None or end_y is None):
         raise ValueError("Missing drag endpoint")
-    return await bridge.call("mouse",action=action,x=x,y=y,end_x=end_x,end_y=end_y,dy=dy)
+    if (visual_frame is None)!=(view_id is None):
+        raise ValueError("visual_frame and view_id must be supplied together")
+    return await bridge.call("mouse",action=action,x=x,y=y,end_x=end_x,end_y=end_y,dy=dy,
+                             visual_frame=visual_frame,view_id=view_id)
 
 
 @app.tool()

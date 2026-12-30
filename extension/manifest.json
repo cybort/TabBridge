@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "TabBridge · MCP",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "minimum_chrome_version": "116",
   "description": "将当前页面临时授权给本机 MCP 客户端。",
   "permissions": [
