@@ -24,7 +24,7 @@ async def test(temp):
     config=StdioServerParameters(command=cmd[0],args=cmd[1:],env=env)
     async with stdio_client(config) as streams, ClientSession(*streams) as client, async_playwright() as pw:
         await client.initialize()
-        assert len((await client.list_tools()).tools)==13
+        assert len((await client.list_tools()).tools)==14
         async def call(op,fail=False,**args):
             r=await client.call_tool('browser_'+op,args)
             assert r.isError==fail, str(r.content[0])[:300]
@@ -175,10 +175,11 @@ route=async (s,m)=>{
         receiver=FrameCanvas()
         async def observe(**opts):
             before=time.perf_counter()
-            result=await client.call_tool('browser_visual',dict(motion=True,**opts))
+            result=await client.call_tool('browser_visual',dict(motion=True,canvas_protocol=1,**opts))
             assert not result.isError,result.content[0].text
             info=json.loads(result.content[0].text)
             receiver.apply(result.content)
+            assert info['visual_protocol']==1 and receiver.view_id==info['view_id']
             print('OBS',info['kind'],info.get('reason'),info.get('reused_pixels'),info['capture_b64'],sum(len(c.data) for c in result.content[1:]),round(1000*(time.perf_counter()-before)),info.get('sequence'))
             return info
         await page.evaluate("""()=>{
@@ -194,7 +195,7 @@ route=async (s,m)=>{
         await page.evaluate('()=>pen.drawImage(pen.canvas,13,19)')
         await asyncio.sleep(.2)
         moved=await observe(base=m['frame'])
-        assert moved['kind']=='motion' and moved['reused_pixels']>220000
+        assert moved['kind']=='motion' and moved['reused_pixels']>220000 and moved['view_id']==m['view_id']
         restored=receiver.image.tobytes()
         full=await observe()
         assert restored==receiver.image.tobytes()
@@ -219,7 +220,54 @@ route=async (s,m)=>{
         cut=await observe(source='next',base=newer['frame'],key_mode='adaptive')
         assert cut['reason']=='scene'
         assert not (await call('stream',action='stop'))['running']
+        # Adaptive sampling: static frames downshift, substantial movement restores high cadence.
+        st=await call('stream',action='start',backend='sample',fps=6,adaptive=True,min_fps=1,stable_ms=400,ttl_s=30)
+        for _ in range(20):
+            await asyncio.sleep(.15)
+            st=await call('stream',action='status')
+            if st['target_fps']==1:break
+        assert st['stable'] and st['target_fps']==1,st
+        quiet=await observe(source='latest',wait_stable_ms=3500,stable_ms=400)
+        assert quiet['stable'] and not quiet['stable_wait_timed_out'],quiet
+        await page.evaluate("()=>{pen.fillStyle='yellow';pen.fillRect(0,0,1000,380);document.body.style.background='white'}")
+        for _ in range(16):
+            await asyncio.sleep(.15)
+            st=await call('stream',action='status')
+            if st['target_fps']==6:break
+        assert not st['stable'] and st['target_fps']==6,st
+        print('ADAPTIVE',st)
+        assert not (await call('stream',action='stop'))['running']
         await call('visual',True,source='latest')
+        # Stable wait soft timeout during deliberate animation.
+        await page.evaluate("()=>{let i=0;window.animateFixture=setInterval(()=>{pen.fillStyle=i++%2?'white':'black';pen.fillRect(0,0,1000,380)},85)}")
+        timed=await observe(wait_stable_ms=300,stable_ms=2000)
+        assert timed['stable_wait_timed_out'] and not timed['stable'],timed
+        await page.evaluate("()=>clearInterval(window.animateFixture)")
+        # Real local OCR of a Canvas label; non-DOM text and geometry must be tied to the exact raster.
+        region=await page.evaluate('''()=>{pen.fillStyle='white';pen.fillRect(0,0,1000,380);
+          pen.strokeStyle='black';pen.lineWidth=3;pen.strokeRect(10,10,290,85);
+          pen.fillStyle='black';pen.font='32px sans-serif';pen.fillText('OPEN PANEL',25,65);
+          const r=pen.canvas.getBoundingClientRect();return [Math.round(r.x),Math.round(r.y),320,115]}''')
+        await asyncio.sleep(.2)
+        o=await observe(region=region,max_width=320,wait_stable_ms=1600,stable_ms=300)
+        assert o['stable'] and o['kind']=='full'
+        report=await call('ocr',frame=o['frame'],view_id=o['view_id'],psm=6)
+        assert report['pixel_sha256']==o['pixel_sha256']
+        assert 'OPEN' in ' '.join(word['text'] for word in report['words']).upper(),report
+        assert report['controls'] and all(x['actionability']=='unverified' for x in report['controls'])
+        assert all(region[0]<=x['css'][0] and region[1]<=x['css'][1] for x in report['words'])
+        print('OCR',len(report['words']),'words',len(report['controls']),'candidate regions',report['ocr_ms'],'ms')
+        await call('mouse',True,action='click',x=2,y=2,visual_frame=o['frame'],view_id=o['view_id'])
+        await call('mouse',action='move',x=region[0]+40,y=region[1]+40,visual_frame=o['frame'],view_id=o['view_id'])
+        await call('ocr',True,frame=o['frame'],view_id=o['view_id'])
+        o=await observe(region=region,max_width=320)
+        await page.evaluate("()=>{pen.fillStyle='lime';pen.fillRect(0,0,60,60)}")
+        await asyncio.sleep(.2)
+        await call('ocr',True,frame=o['frame'],view_id=o['view_id'])
+        await call('mouse',True,action='click',x=region[0]+40,y=region[1]+40,visual_frame=o['frame'],view_id=o['view_id'])
+        # Changed region and stream loss must reset negotiated view identity.
+        reset=await observe(region=region,max_width=160,base=o['frame'])
+        assert reset['kind']=='full' and reset['view_id']!=o['view_id']
         await page.evaluate("()=>{pen.fillStyle='blue';pen.fillRect(0,0,1000,380);pen.fillRect(0,0,1,1);document.body.style.background='#114488';}")
         await asyncio.sleep(.25)
         await see('full',base=e)

@@ -1,0 +1,1 @@
+{"name":"tabbridge-test-fixtures","private":true,"version":"2.5.0","devDependencies":{"jsdom":"26.1.0","ws":"8.18.3"},"scripts":{"test":"node management_test.cjs && node tiles_test.cjs && node motion_test.cjs && node cadence_test.cjs"}}

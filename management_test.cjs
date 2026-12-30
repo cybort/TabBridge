@@ -2,12 +2,12 @@
 const {JSDOM}=require('jsdom'),fs=require('fs'),vm=require('vm'),assert=require('node:assert/strict');
 const {window:w}=new JSDOM(fs.readFileSync('extension/manage.html','utf8'),{runScripts:'outside-only',url:'https://fixture.invalid/'});
 const db={};
-let listener;
+const listeners=[];
 const event={addListener(){}};
-global.chrome={runtime:{getURL:x=>x,onMessage:{addListener:f=>listener=f},sendMessage:async()=>{}},
+global.chrome={runtime:{getURL:x=>x,onMessage:{addListener:f=>listeners.push(f)},sendMessage:async()=>{}},
  tabs:{},debugger:{onDetach:event},storage:{local:{get:async()=>structuredClone(db),set:async x=>Object.assign(db,x)}}};
 vm.runInThisContext(fs.readFileSync('extension/worker.js','utf8'));
-w.chrome={runtime:{onMessage:event,sendMessage:m=>new Promise(resolve=>listener(m,{url:'manage.html'},resolve))}};
+w.chrome={runtime:{onMessage:event,sendMessage:m=>new Promise(resolve=>{for(const listener of listeners)listener(m,{url:'manage.html'},resolve)})}};
 w.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
 w.HTMLDialogElement.prototype.close=function(){this.open=false;};
 w.confirm=()=>true;

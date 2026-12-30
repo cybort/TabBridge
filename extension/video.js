@@ -20,7 +20,7 @@ async function handleVideo(m){
   if(m.op==='stop'){if(state?.id===m.id)closeVideo(state);return {};}
   if(m.op==='start'){
     closeVideo(state);
-    const s=state={id:m.id,sequence:0};
+    const s=state={id:m.id,sequence:0,cadence:new VisualCadence.Cadence(m)};
     s.expiry=setTimeout(()=>end(s),Math.max(0,m.until-Date.now()));
     try{
       s.media=await navigator.mediaDevices.getUserMedia({audio:false,video:{mandatory:{
@@ -37,27 +37,32 @@ async function handleVideo(m){
         function draw(){
           if(state!==s)return;
           try{
-            const delay=s.time?1000/m.fps-(Date.now()-s.time):0;
-            if(delay>3){s.scheduled=setTimeout(draw,delay);return;}
-            {
-              const w=video.videoWidth,h=video.videoHeight;
-              if(!w||!h||w*h>8500000)throw Error('Unsupported video size');
-              if(!s.frame||w!==s.frame.width||h!==s.frame.height)s.frame=new OffscreenCanvas(w,h);
-              s.frame.getContext('2d').drawImage(video,0,0);
-              s.time=Date.now();s.sequence++;s.raw=null;
-              clearTimeout(s.startTimer);s.reject=null;resolve();
+            if(Date.now()>=m.until){end(s);return;}
+            if(video.readyState<2||!video.videoWidth||!video.videoHeight){
+              s.scheduled=setTimeout(draw,25);return;
             }
-            video.requestVideoFrameCallback(draw);
+            const start=performance.now(),w=video.videoWidth,h=video.videoHeight;
+            if(w*h>8500000)throw Error('Unsupported video size');
+            const bytes=VisualCadence.sample(video,0,0,w,h);
+            if(!s.frame||w!==s.frame.width||h!==s.frame.height)s.frame=new OffscreenCanvas(w,h);
+            s.frame.getContext('2d',{alpha:false}).drawImage(video,0,0);
+            if(s.sequence&&s.lastPulled!==s.sequence)s.cadence.overwritten++;
+            s.time=Date.now();s.sequence++;s.raw=null;
+            s.cadence.observe(bytes,s.time,w+'x'+h,s.sequence);
+            clearTimeout(s.startTimer);s.reject=null;resolve();
+            // Timed sampling of the latest decoded video image also observes an idle tab.
+            s.scheduled=setTimeout(draw,Math.max(15,1000/s.cadence.fps-(performance.now()-start)));
           }catch(e){reject(e);end(s);}
         }
-        video.requestVideoFrameCallback(draw);
+        draw();
       });
     }catch(e){closeVideo(s);throw e;}
   }
   const s=state;
   if(!s||s.id!==m.id||!s.frame)throw Error('Video unavailable');
-  const out={sequence:s.sequence,time:s.time};
+  const out={sequence:s.sequence,time:s.time,width:s.frame.width,height:s.frame.height,...s.cadence.status()};
   if(m.op==='pull'){
+    s.lastPulled=out.sequence;
     let raw=s.raw;
     if(!raw){
       const blob=await s.frame.convertToBlob({type:'image/png'});

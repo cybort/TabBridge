@@ -17,6 +17,7 @@ with sync_playwright() as p:
       Object.defineProperty(navigator,'mediaDevices',{value:{getUserMedia:async()=>window.media}});
       window.invoke=m=>new Promise(resolve=>listener({target:'video',id:'s',...m},{id:'test'},resolve));
     }""")
+    page.add_script_tag(path=str(Path(__file__).parent/'extension/cadence.js'))
     page.add_script_tag(path=str(Path(__file__).parent/'extension/video.js'))
     result=page.evaluate("invoke({op:'start',fps:10,until:Date.now()+8000})")
     print(result)

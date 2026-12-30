@@ -23,7 +23,7 @@ async def test(temp):
     config = StdioServerParameters(command=cmd[0],args=cmd[1:],env=env)
     async with stdio_client(config) as streams, ClientSession(*streams) as client, async_playwright() as pw:
         await client.initialize()
-        assert len((await client.list_tools()).tools)==13
+        assert len((await client.list_tools()).tools)==14
         async def call(op, fail=False, **args):
             result=await client.call_tool('browser_'+op,args)
             assert result.isError==fail, result.content[0].text[:300]

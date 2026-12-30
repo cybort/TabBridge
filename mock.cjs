@@ -21,6 +21,7 @@ w.document.hasFocus=()=>true;global.chrome=w.chrome={runtime,debugger:{onDetach:
    return a;
  }}};
 global.WebSocket=class extends require('ws'){constructor(url){super(url,{origin:'chrome-extension://'+'a'.repeat(32)})}};
+vm.runInThisContext(fs.readFileSync('extension/cadence.js','utf8'));
 vm.runInThisContext(fs.readFileSync('extension/worker.js','utf8'));
 require('readline').createInterface({input:process.stdin}).on('line',async line=>{
  const m=JSON.parse(line);
