@@ -292,7 +292,8 @@ async def listener_closed():
             writer.close();await writer.wait_closed()
         except ConnectionRefusedError:
             return
-        except TimeoutError:
+        except (TimeoutError, ConnectionResetError):
+            # A half-closed listener may reset a connection during teardown. Only refused connection proves it closed.
             pass
         await asyncio.sleep(.1)
     raise AssertionError("Session-owned TabBridge child remained alive after teardown")
