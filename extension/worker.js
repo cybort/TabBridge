@@ -408,7 +408,7 @@ async function captureUnlocked(s,lossless=false){
   const image=await api.tabs.captureVisibleTab(win,lossless?{format}:{format,quality:85});
   await foreground(s);
   const after=await send(s,0,'probe',{});
-  if(gen!==s.activation || v.width!==after.width || v.height!==after.height || v.url!==after.url)
+  if(gen!==s.activation || !sameGeometry(v,after))
     throw Error('Tab or viewport changed during capture');
   if(!image.startsWith('data:image/'+format+';base64,') || image.length>(lossless?48:12)*1024*1024)
     throw Error('Invalid or oversized capture');
@@ -592,6 +592,28 @@ function frameMode(valid,prev,a,area,total,reuse=0){
   if(a.key_mode!=='fixed' && area/total>=a.scene_threshold)return 'scene';
   return 'delta';
 }
+function sameGeometry(a,b){
+  return ['url','width','height','pixelRatio','visualScale','visualOffsetX','visualOffsetY','visualWidth','visualHeight'].every(k=>a[k]===b[k]);
+}
+function validateCaptureGeometry(v,bw,bh,videoTrack=null){
+  const values=[v.width,v.height,v.pixelRatio,v.visualScale,v.visualOffsetX,v.visualOffsetY,v.visualWidth,v.visualHeight,bw,bh];
+  if(!values.every(Number.isFinite)||v.width<=0||v.height<=0||v.pixelRatio<=0||v.visualWidth<=0||v.visualHeight<=0||bw<=0||bh<=0)
+    throw Error('Untrusted capture geometry; use a normal foreground viewport');
+  if(Math.abs(v.visualScale-1)>.002||Math.abs(v.visualOffsetX)>.5||Math.abs(v.visualOffsetY)>.5)
+    throw Error('Pinch/offset visual viewport is not supported for guarded canvas');
+  // A physical bitmap should cover the entire layout viewport. Allow at most
+  // two bitmap pixels of quantization per dimension, not arbitrary stretch/crop.
+  const tolerance=2;
+  if(Math.abs(bw*v.height-bh*v.width)>tolerance*Math.max(v.width,v.height))
+    throw Error('Capture aspect mismatch: bitmap '+bw+'x'+bh+', CSS '+v.width+'x'+v.height);
+  if(videoTrack){
+    const [tw,th]=videoTrack;
+    if(!(Number.isFinite(tw)&&Number.isFinite(th)&&tw>0&&th>0&&Math.abs(bw-tw)<=tolerance&&Math.abs(bh-th)<=tolerance))
+      throw Error('Video track geometry cannot be verified');
+  }else if(Math.abs(bw-v.width*v.pixelRatio)>tolerance||Math.abs(bh-v.height*v.pixelRatio)>tolerance){
+    throw Error('Capture pixel scale mismatch: bitmap '+bw+'x'+bh+', CSS '+v.width+'x'+v.height+' @ DPR '+v.pixelRatio+'; reset viewport emulation');
+  }
+}
 function freshTimestamp(time,limit){
   const age=Date.now()-time;
   return Number.isFinite(age)&&age>=0&&age<=limit;
@@ -616,7 +638,8 @@ async function prepareVisual(s,a,options={}){
   if(width<=0||height<=0||x<0||y<0||x+width>v.width||y+height>v.height)
     throw Error('Region must fit inside the top-level CSS viewport');
   const format=a.motion?'png':'jpeg';
-  const config=JSON.stringify([generation,v.url,v.width,v.height,a.region,a.max_width,format,frame.stream||'',a.canvas_protocol||0]);
+  const geometry=a.canvas_protocol===1?[v.pixelRatio,v.visualScale,v.visualOffsetX,v.visualOffsetY,v.visualWidth,v.visualHeight,frame.videoTrack||null]:null;
+  const config=JSON.stringify([generation,v.url,v.width,v.height,a.region,a.max_width,format,frame.stream||'',a.canvas_protocol||0,geometry]);
   const stamp={source:a.source,sequence:frame.sequence,age_ms:frame.age};
   const previous=s.visual;
   if(!options.skipObservation&&previous?.id===a.base&&previous.config===config&&previous.raw===raw&&previous.sample){
@@ -627,6 +650,7 @@ async function prepareVisual(s,a,options={}){
   const bitmap=await createImageBitmap(unpack(raw,frame.format));
   let w,h,canvas,ctx,signature,original;
   try{
+    if(a.canvas_protocol===1)validateCaptureGeometry(v,bitmap.width,bitmap.height,frame.videoTrack);
     const sx=bitmap.width/v.width,sy=bitmap.height/v.height;
     const scale=Math.min(sx,sy,a.max_width/width,2160/height,Math.sqrt((a.motion?2200000:4000000)/(width*height)));
     w=Math.max(1,Math.round(width*scale));h=Math.max(1,Math.round(height*scale));
@@ -753,6 +777,8 @@ async function sample(s,conditions){
   const {v,raw}=await capture(s);
   const bmp=await createImageBitmap(unpack(raw));
   try{
+    try{validateCaptureGeometry(v,bmp.width,bmp.height);}
+    catch(e){return {blocked:'capture geometry: '+e.message,index:conditions[0].index};}
     const surface=new OffscreenCanvas(33,33);
     const ctx=surface.getContext('2d',{willReadFrequently:true});
     ctx.imageSmoothingEnabled=false;
@@ -846,14 +872,16 @@ async function tick(s,st){
     const gap=captureAt+(firefox?100:530)-performance.now();
     if(gap>0)await new Promise(resolve=>setTimeout(resolve,gap));
     live(s,st);v=await sourceInfo(s,st);
-    captureAt=performance.now();
+    const view=await send(s,0,'probe',{});
+    live(s,st);captureAt=performance.now();
     const image=await api.tabs.captureVisibleTab(v.win,{format:'png'});
     const next=await sourceInfo(s,st);
-    if(gen!==s.activation||v.url!==next.url||v.width!==next.width||v.height!==next.height)
+    const after=await send(s,0,'probe',{});
+    if(gen!==s.activation||v.url!==next.url||v.width!==next.width||v.height!==next.height||!sameGeometry(view,after))
       throw Error('Capture changed');
     if(!image.startsWith('data:image/png;base64,')||image.length>48*1024*1024)
       throw Error('Video sample too large');
-    return {raw:image.slice(image.indexOf(',')+1),time:Date.now(),v};
+    return {raw:image.slice(image.indexOf(',')+1),time:Date.now(),v,view};
   });
   const bitmap=await createImageBitmap(unpack(sample.raw,'png'));
   let bytes;
@@ -940,15 +968,16 @@ async function pullFrame(s,a,options={}){
   const now=await sourceInfo(s,st);
   const after=await send(s,0,'probe',{});
   live(s,st);
-  if(generation!==s.activation||v.url!==now.url||v.width!==after.width||v.height!==after.height||v.url!==after.url||
+  if(generation!==s.activation||v.url!==now.url||!sameGeometry(v,after)||
     before.width!==now.width||before.height!==now.height||
     (f.v&&(f.v.url!==now.url||f.v.width!==now.width||f.v.height!==now.height))||
-    (st.viewport&&(st.viewport.url!==v.url||st.viewport.width!==v.width||st.viewport.height!==v.height))){
+    (f.view&&!sameGeometry(f.view,v))||(st.viewport&&!sameGeometry(st.viewport,v))){
     if(st.backend==='tabCapture')endStream(s,'geometry changed');
     throw Error('Stale geometry; request another frame (restart video after resize)');
   }
   if(typeof f.raw!=='string'||f.raw.length>48*1024*1024)throw Error('Invalid stream sample');
-  return {v,raw:f.raw,format:'png',stream:st.id,sequence:f.sequence,age:Date.now()-f.time,time:f.time,generation};
+  return {v,raw:f.raw,format:'png',stream:st.id,sequence:f.sequence,age:Date.now()-f.time,time:f.time,generation,
+    videoTrack:st.backend==='tabCapture'?[f.track_width,f.track_height]:null};
 }
 if(!firefox)api.runtime.onMessage.addListener((m,sender)=>{
   if(sender.url===api.runtime.getURL('video.html')&&m.type==='ended'&&session?.stream?.id===m.id)

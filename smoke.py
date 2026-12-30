@@ -30,7 +30,7 @@ async def test(temp):
             if not fail: return result.content[0].data if op=='screenshot' else json.loads(result.content[0].text)
         await call('snapshot',True)
         ctx=await pw.chromium.launch_persistent_context(str(temp/'browser'),executable_path=os.getenv('CHROME'),
-            channel='chromium',ignore_default_args=['--disable-extensions'],headless=True,args=[f'--disable-extensions-except={ext}',f'--load-extension={ext}'])
+            channel='chromium',ignore_default_args=['--disable-extensions'],headless=True,no_viewport=True,args=[f'--disable-extensions-except={ext}',f'--load-extension={ext}','--window-size=1280,900','--force-device-scale-factor=1'])
         worker=next(iter(ctx.service_workers),None) or await ctx.wait_for_event('serviceworker',timeout=6000)
         page=ctx.pages[0]
         await page.route('http://127.0.0.1/**',lambda r:r.fulfill(content_type='text/html',body="""
@@ -100,7 +100,7 @@ async def test(temp):
         for f in page.frames:
             await f.add_style_tag(content='*{caret-color:transparent!important;animation:none!important;transition:none!important}')
             await f.evaluate("()=>document.activeElement?.blur()")
-        await page.mouse.move(1000,700)
+        await page.mouse.move(1000,600)
         await page.evaluate("()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))")
         await asyncio.sleep(.2)
         one=await call('screenshot');two=await call('screenshot')
@@ -132,11 +132,26 @@ async def test(temp):
           window.fixturePen=p;}''')
         await asyncio.sleep(.2)
         receiver=FrameCanvas()
+        async def report_geometry():
+            metrics=await page.evaluate("()=>({width:innerWidth,height:innerHeight,dpr:devicePixelRatio,visual:{width:visualViewport.width,height:visualViewport.height,offsetX:visualViewport.offsetLeft,offsetY:visualViewport.offsetTop,scale:visualViewport.scale},panel:window.fixturePen?.canvas.getBoundingClientRect().toJSON()})")
+            tab=await worker.evaluate("async()=>{const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});return {width:tab.width,height:tab.height}}")
+            with Image.open(io.BytesIO(base64.b64decode(await call('screenshot')))) as raw:
+                metrics['bitmap']=list(raw.size)
+            with Image.open(io.BytesIO(await page.screenshot())) as actual:
+                metrics['independent_bitmap']=list(actual.size)
+            print('CHROME GEOMETRY',metrics,'tab',tab,flush=True)
+            assert abs(metrics['bitmap'][0]-metrics['width']*metrics['dpr'])<=2 and abs(metrics['bitmap'][1]-metrics['height']*metrics['dpr'])<=2,metrics
+            return metrics
+        metrics=await report_geometry()
         opts={'canvas_protocol':1,'motion':True,'region':[20,200,320,120],'max_width':320}
         res=await client.call_tool('browser_visual',opts)
         assert not res.isError,res.content[0].text
         proof=json.loads(res.content[0].text);receiver.apply(res.content)
         assert proof['kind']=='full' and proof['visual_protocol']==1
+        with Image.open(io.BytesIO(await page.screenshot())) as independently:
+            assert proof['size']==[320,120] and metrics['dpr']==1,proof
+            expected=independently.convert('RGB').crop((20,200,340,320))
+            assert ImageChops.difference(expected,receiver.image).getbbox() is None,'ROI mismatch after debugger attach'
         o=await call('ocr',frame=proof['frame'],view_id=proof['view_id'],psm=6)
         assert o['pixel_sha256']==proof['pixel_sha256'] and 'OPEN' in ' '.join(w['text'] for w in o['words']).upper(),o
         await call('mouse',True,action='click',x=2,y=2,visual_frame=proof['frame'],view_id=proof['view_id'])
@@ -149,6 +164,19 @@ async def test(temp):
         await call('ocr',True,frame=proof['frame'],view_id=proof['view_id'])
         await call('mouse',True,action='click',x=60,y=240,visual_frame=proof['frame'],view_id=proof['view_id'])
         await page.evaluate("fixturePen.canvas.remove()")
+        await worker.evaluate("async()=>{const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});await chrome.tabs.setZoom(tab.id,1.25)}")
+        await asyncio.sleep(.25)
+        zoom=await report_geometry()
+        assert abs(zoom['dpr']-1.25)<.02,zoom
+        z=await client.call_tool('browser_visual',{'canvas_protocol':1,'motion':True,'base':proof['frame'],'max_width':1280})
+        assert not z.isError,z.content[0].text
+        zmeta=json.loads(z.content[0].text);receiver.apply(z.content)
+        assert zmeta['kind']=='full' and zmeta['view_id']!=proof['view_id']
+        batch=await call('batch',steps=[{'action':'move','x':100,'y':400,
+             'when':[{'kind':'pixel','x':100,'y':400,'rgb':[0,0,128],'tolerance':25,'radius':2,'fraction':.9}]}])
+        assert batch['ok'] and batch['dispatched']==[0],batch
+        await worker.evaluate("async()=>{const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});await chrome.tabs.setZoom(tab.id,1)}")
+        await asyncio.sleep(.25)
         click={'action':'click','x':20,'y':16,'when':[{'kind':'dom','selector':'input[placeholder]','state':'hit'}]}
         key={'action':'key','key':'b','when':[{'kind':'dom','selector':'input[placeholder]','state':'focused'}]}
         r=await call('batch',steps=[click,key,{**key,'when':[{'kind':'page','title_contains':'missing'}]}])

@@ -65,7 +65,10 @@
             timer=setTimeout(clear,10000);
           }
         }
-        return {url:location.href,width:innerWidth,height:innerHeight};
+        return {url:location.href,width:innerWidth,height:innerHeight,pixelRatio:globalThis.devicePixelRatio??1,
+          visualScale:globalThis.visualViewport?.scale??1,visualOffsetX:globalThis.visualViewport?.offsetLeft??0,
+          visualOffsetY:globalThis.visualViewport?.offsetTop??0,visualWidth:globalThis.visualViewport?.width??innerWidth,
+          visualHeight:globalThis.visualViewport?.height??innerHeight};
       }
       if(op==='conditions'){
         for(const c of a.list){

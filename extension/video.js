@@ -60,7 +60,9 @@ async function handleVideo(m){
   }
   const s=state;
   if(!s||s.id!==m.id||!s.frame)throw Error('Video unavailable');
-  const out={sequence:s.sequence,time:s.time,width:s.frame.width,height:s.frame.height,...s.cadence.status()};
+  const settings=s.media.getVideoTracks()[0]?.getSettings()||{};
+  const out={sequence:s.sequence,time:s.time,width:s.frame.width,height:s.frame.height,
+    track_width:settings.width,track_height:settings.height,...s.cadence.status()};
   if(m.op==='pull'){
     s.lastPulled=out.sequence;
     let raw=s.raw;
