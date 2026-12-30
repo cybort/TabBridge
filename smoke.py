@@ -83,12 +83,35 @@ async def test(temp):
         assert (await call('snapshot'))['shadowRoots']==1
         child=next(f for f in await call('frames') if f['frame'])
         assert len((await call('snapshot',frame=child['frame']))['controls'])==3
-        assert (await call('screenshot')).startswith('/9j/')
+        import base64, io
+        from PIL import Image, ImageChops
+        def compare_jpeg(a,b):
+            with Image.open(io.BytesIO(base64.b64decode(a))) as first,Image.open(io.BytesIO(base64.b64decode(b))) as second:
+                assert first.size==second.size,(first.size,second.size)
+                diff=ImageChops.difference(first.convert('RGB'),second.convert('RGB'))
+                return dict(bbox=diff.getbbox(),changed=sum(any(p) for p in diff.getdata()))
+        focus=[await f.evaluate("()=>({tag:document.activeElement?.tagName,rect:document.activeElement?.getBoundingClientRect().toJSON()})") for f in page.frames]
+        before=await call('screenshot');after=await call('screenshot')
+        assert before.startswith('/9j/') and after.startswith('/9j/')
+        print('BEFORE STATIC FIXTURE',compare_jpeg(before,after),'focus',focus,flush=True)
+        # DOM input tests above leave a focused textbox (blinking caret). The static
+        # fixture removes dynamic focus/animation and waits for real compositor paint;
+        # production capture is unchanged and the assertion still requires exact pixels.
+        for f in page.frames:
+            await f.add_style_tag(content='*{caret-color:transparent!important;animation:none!important;transition:none!important}')
+            await f.evaluate("()=>document.activeElement?.blur()")
+        await page.mouse.move(1000,700)
+        await page.evaluate("()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))")
+        await asyncio.sleep(.2)
+        one=await call('screenshot');two=await call('screenshot')
+        static=compare_jpeg(one,two)
+        print('STATIC INDEPENDENT JPEG DIFF',static,flush=True)
+        assert static['changed']==0,static
         v=await client.call_tool('browser_visual',{})
         assert not v.isError and len(v.content)==2
         base=json.loads(v.content[0].text)['frame']
         unchanged=await call('visual',base=base)
-        assert unchanged['kind']=='unchanged'
+        assert unchanged['kind']=='unchanged',unchanged
         await page.evaluate("document.body.style.background='navy'")
         await asyncio.sleep(.15)
         updated=await client.call_tool('browser_visual',{'base':base})
